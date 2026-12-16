@@ -8,7 +8,13 @@ const integer = (value, max = 1000000000) => { if (!Number.isSafeInteger(value) 
 const milli = value => { const n = Number(value); const units = Math.round(n * 1000); if (!Number.isFinite(n) || units <= 0 || units > 100000000 || Math.abs(n * 1000 - units) > 0.00001) fail('Quantity must be positive with at most three decimal places.'); return units; };
 const wholeUnits = unit => !['kg', 'g', 'l', 'litre', 'liter', 'ml', 'm', 'meter', 'metre'].includes(String(unit || 'pcs').toLowerCase());
 const expired = product => product.expiryDate && String(product.expiryDate).slice(0, 10) < new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
-function permitted(actor, permission) { return actor.roleId === 'role_admin' || actor.permissions.includes(permission); }
+export function permitted(actor, permission) {
+  // Keep the trusted checkout permission model aligned with Firestore Rules
+  // and the role editor: legacy cashier roles often store only pos_billing,
+  // while their read-only catalog/price/MRP access is implied by that grant.
+  return actor.roleId === 'role_admin' || actor.permissions.includes(permission)
+    || (actor.permissions.includes('pos_billing') && ['products_view', 'selling_price_view', 'mrp_view'].includes(permission));
+}
 function requirePermission(actor, permission) { if (!permitted(actor, permission)) fail(`Permission required: ${permission}.`, 'permission-denied'); }
 async function actorFor(tx, db, uid) {
   const profile = await tx.get(db.doc(`users/${uid}`));

@@ -6,7 +6,7 @@ import {tenantCollection as collection,tenantDoc as doc} from './tenantFirestore
 import {handleInventoryAction} from '../../functions/pricing.js';
 import {handleSalesAction} from '../../functions/sales.js';
 import {minimumMargin,stockEligibility} from '../../functions/pricingPolicy.js';
-import {publicRecord,effectiveStamp,sparkLayerReady,guardShard,SPARK_MAX_SALE_LINES} from './sparkSchema.js';
+import {publicRecord,effectiveStamp,sparkLayerReady,sparkGuardLayerReady,guardShard,SPARK_MAX_SALE_LINES} from './sparkSchema.js';
 
 const today=()=>new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'});
 const deny=message=>{throw Object.assign(new Error(message),{code:'permission-denied'});};
@@ -26,6 +26,7 @@ export function createSparkGateway(db,getUid){
       [`users/${uid}`,{...profile,id:uid}],
       [`roles/${profile.roleId}`,role.exists()?{...role.data(),id:role.id}:undefined],
     ]);
+    const checkoutGuards=new Map();
     const readRaw=async(path,tx)=>{
       // Never substitute a display/cache read for a transaction read.
       if(tx){if(!transactionReads.has(tx))transactionReads.set(tx,transactionDocumentReader(tx,path=>doc(db,path)));const snap=await transactionReads.get(tx)(path);return snap.exists()?{...snap.data(),id:snap.id}:undefined;}
@@ -53,12 +54,20 @@ export function createSparkGateway(db,getUid){
     async function layersFor(id,tx){
       const record=await readRaw(`receipt_stock/${id}`,tx);if(!record)return undefined;
       const approval=await readRaw(`stock_approvals/${id}`,tx);
+      const guard=kind==='sales'&&action==='checkout'?await readRaw(`spark_sale_guards/${guardShard(id)}`,tx):null;
+      const guardProduct=guard?.products?.[id];
+      if(kind==='sales'&&action==='checkout')checkoutGuards.set(id,guardProduct);
       const product=await productFor(id),stamp=effectiveStamp(product||{id},categories,policyVersionMap),layers={};
       for(const [layerId,raw]of Object.entries(record.layers||{})){
         const source={...raw,sparkApproval:approval?.layers?.[layerId]};
         let unitCostPaise=null;
         if(can('products_view_cost')){const po=source.costSource==='EXISTING_STOCK_SETUP'?null:await readRaw(`purchase_orders/${source.poId}`,tx);const costs=source.costSource==='EXISTING_STOCK_SETUP'?await readRaw(`product_costs/${id}`,tx):null;unitCostPaise=receiptLayerUnitCostPaise(layerId,{...source,productId:id},po,costs?.openingCosts);}
-        layers[layerId]={...source,unitCostPaise,sparkEligible:sparkLayerReady(source,priceVersionMap[id],stamp,today())&&source.sparkApproval?.epoch===policyVersionMap.__epoch?.version};
+        const approvalReady=sparkLayerReady(source,priceVersionMap[id],stamp,today())&&source.sparkApproval?.epoch===policyVersionMap.__epoch?.version;
+        // Firestore validates sale allocations against spark_sale_guards. Keep
+        // the POS allocator on that same source of truth so it cannot prepare a
+        // write that the rules will reject.
+        const guardReady=kind!=='sales'||action!=='checkout'||sparkGuardLayerReady(source.sparkApproval,layerId,guardProduct);
+        layers[layerId]={...source,unitCostPaise,sparkEligible:approvalReady&&guardReady};
         if(source.sparkApproval?.exception&&can('margin_view')){
           const policies=Object.fromEntries((await listRaw('margin_policies')).map(p=>[p.id,p]));
           const rule=minimumMargin(product,categories,policies);
@@ -117,6 +126,14 @@ export function createSparkGateway(db,getUid){
       const priceGuards=new Map();
       for(const entry of writes.filter(w=>w.path.startsWith('retail_prices/'))){const shard=guardShard(entry.path.split('/')[1]);if(!priceGuards.has(shard))priceGuards.set(shard,(await native.get(doc(db,'spark_sale_guards',shard))).data()||{products:{}});}
       const sale=action==='checkout'?writes.find(w=>w.path.startsWith('sales/')&&w.value?.id)?.value:null;
+      if(sale){
+        for(const line of sale.lines||[])for(const allocation of line.batchAllocations||[]){
+          const guard=checkoutGuards.get(line.productId),approval=guard?.layers?.[allocation.layerId];
+          if(!guard||!approval||approval.status!=='READY'||approval.batchId!==allocation.batchId||approval.priceVersion!==guard.priceVersion||approval.epoch!==guard.epoch||Date.now()>approval.expiresAt||line.totalPaise*1000<approval.minimumSalePricePaise*line.quantityMilli){
+            throw Object.assign(new Error(`Pricing approval for ${line.productName||line.productId} is out of sync with its receipt batch. Ask a pricing manager to apply the active price to stock, then retry checkout.`),{code:'failed-precondition'});
+          }
+        }
+      }
       const receipt=writes.find(w=>w.path.startsWith('goods_receipts/'));
       const refund=writes.find(w=>w.path.startsWith('sales_refunds/'));
       const operation=sale?{type:'SALE',id:sale.id}:receipt?{type:'GRN',id:receipt.path.split('/')[1]}:refund?{type:'RETURN',id:refund.path.split('/')[1]}:null;

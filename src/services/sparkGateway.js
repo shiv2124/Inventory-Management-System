@@ -43,7 +43,7 @@ export function createSparkGateway(db,getUid){
     };
     const needsStockMetadata=['availability','stock','receive','setPrice','activatePrice','approveStock','allowMargin'].includes(action)||(kind==='sales'&&['checkout','refund'].includes(action));
     if(needsStockMetadata&&action!=='availability'){
-      const metadata=await loadPricingMetadata(data,path=>readRaw(path),can('margin_view')||can('margin_manage'));
+      const metadata=await loadPricingMetadata(data,path=>readRaw(path),can('margin_view')||can('margin_manage')||can('pos_billing'));
       for(const [name,rows]of Object.entries(metadata))scopedCollections.set(name,rows);
     }
     const [priceVersions,policyVersions,categories]=needsStockMetadata
@@ -97,7 +97,7 @@ export function createSparkGateway(db,getUid){
       return readRaw(path,tx);
     }
     async function list(name){
-      if(name==='margin_policies'&&!can('margin_manage')&&!can('margin_view'))return [];
+      if(name==='margin_policies'&&!can('margin_manage')&&!can('margin_view')&&!can('pos_billing'))return [];
       if(name==='retail_prices'&&!can('selling_price_view'))return [];
       const source=name==='inventory_costs'||name==='batch_stock'&&!can('mrp_view')?'receipt_stock':name==='purchase_orders'&&!can('products_view_cost')?'purchase_order_receiving':name;
       const records=await listRaw(source);

@@ -12,6 +12,7 @@ import {
   signOut, 
   onAuthStateChanged,
   sendPasswordResetEmail,
+  sendEmailVerification,
   createUserWithEmailAndPassword,
   deleteUser as deleteAuthUser
 } from 'firebase/auth';
@@ -80,6 +81,17 @@ export function AuthProvider({ children }) {
 
           const profileData = userSnap.data();
           setTenantProfile(profileData);
+
+          if (profileData.emailVerificationRequired === true && !firebaseUser.emailVerified) {
+            setAuthError('Verify this email address using the link we sent before signing in.');
+            await signOut(auth);
+            setCurrentUser(null);
+            clearTenantProfile();
+            setRoles(INITIAL_ROLES);
+            setUsers([]);
+            setAuthLoading(false);
+            return;
+          }
 
           // Check if the account is deactivated (Super Admin is always active)
           const isUserActive =
@@ -266,6 +278,12 @@ export function AuthProvider({ children }) {
         return { success: false, message: msg };
       }
       const data = userSnap.data();
+      if (data.emailVerificationRequired === true && !userCredential.user.emailVerified) {
+        const msg = 'Email verification is required. Open the verification link sent to this address, then sign in again.';
+        setAuthError(msg);
+        await signOut(auth);
+        return { success: false, message: msg };
+      }
       // Super Admin is always active; for staff, deactivated isActive === false always blocks login
       const isUserActive =
         data.accountType === 'SUPER_ADMIN' || data.roleId === 'role_admin' ||
@@ -360,6 +378,12 @@ export function AuthProvider({ children }) {
       }
 
       const data = userSnap.data();
+      if (data.emailVerificationRequired === true && !firebaseUser.emailVerified) {
+        const msg = 'Verify this email address before signing in.';
+        setAuthError(msg);
+        await signOut(auth);
+        return { success: false, message: msg };
+      }
       const isUserActive = data.accountType === 'SUPER_ADMIN' || data.roleId === 'role_admin' ||
         (data.isActive !== false && (data.isActive === true || data['isActive '] === true || data.status === 'ACTIVE'));
       if (!isUserActive) {
@@ -477,6 +501,7 @@ export function AuthProvider({ children }) {
     try {
       const credential = await createUserWithEmailAndPassword(secondaryAuth, email, temporaryPassword);
       createdAuthUser = credential.user;
+      await sendEmailVerification(createdAuthUser);
       const storeId = `store_${crypto.randomUUID()}`;
       const adminRole = { ...INITIAL_ROLES[0], name: 'Store Admin', description: 'Administrator for this store only' };
       const timestamp = new Date().toISOString();
@@ -487,6 +512,7 @@ export function AuthProvider({ children }) {
         storeId,
         isActive: true,
         status: 'ACTIVE',
+        emailVerificationRequired: true,
         createdBy: currentUser.name || 'Super Admin',
         createdByUid: currentUser.uid,
         createdAt: timestamp
@@ -528,7 +554,7 @@ export function AuthProvider({ children }) {
       await batch.commit();
       committed = true;
       try { await signOut(secondaryAuth); } catch { /* The primary session remains the signed-in Super Admin. */ }
-      return { success: true, storeId, message: `${cleanStoreName} and its Store Admin account were created.` };
+      return { success: true, storeId, message: `${cleanStoreName} and its Store Admin account were created. A verification email was sent to ${email}; the Store Admin must verify it before signing in.` };
     } catch (error) {
       if (committed) return { success: true, message: `${cleanStoreName} was created, but secondary sign-out needs a refresh.` };
       if (createdAuthUser) {
@@ -552,6 +578,8 @@ export function AuthProvider({ children }) {
     if (!can('users_manage')) {
       return { success: false, message: 'Permission denied: users_manage required.' };
     }
+    let authUserForCleanup = null;
+    let authIdentityCreated = false;
     try {
       const email = newUserData.email.trim().toLowerCase();
       const tempPassword = newUserData.temporaryPassword || 'Mart@2026';
@@ -580,15 +608,16 @@ export function AuthProvider({ children }) {
       // If a prior profile write failed after Auth creation, recover only an
       // unlinked Auth identity; never attach an identity that already has a profile.
       let newUid;
-      let authIdentityCreated = false;
       try {
         const userCredential = await createUserWithEmailAndPassword(secondaryAuth, email, tempPassword);
         newUid = userCredential.user.uid;
+        authUserForCleanup = userCredential.user;
         authIdentityCreated = true;
       } catch (error) {
         if (error.code !== 'auth/email-already-in-use') throw error;
         const existingCredential = await signInWithEmailAndPassword(secondaryAuth, email, tempPassword);
         newUid = existingCredential.user.uid;
+        authUserForCleanup = existingCredential.user;
         let existingProfile;
         try {
           existingProfile = await getDoc(firestoreDoc(db, 'users', newUid));
@@ -602,6 +631,8 @@ export function AuthProvider({ children }) {
         }
       }
 
+      if (!authUserForCleanup.emailVerified) await sendEmailVerification(authUserForCleanup);
+
       await signOut(secondaryAuth);
 
       // 3. Build the Firestore business profile (NO PASSWORDS STORED!)
@@ -613,6 +644,7 @@ export function AuthProvider({ children }) {
         storeId: creatorUser?.storeId,
         isActive: isCreatorAdmin ? true : false,
         status: isCreatorAdmin ? 'ACTIVE' : 'PENDING_APPROVAL',
+        emailVerificationRequired: true,
         createdBy: creatorUser?.name || 'Store Owner',
         createdByUid: callerUid,
         createdAt: new Date().toISOString()
@@ -621,6 +653,9 @@ export function AuthProvider({ children }) {
       // 4. Save the profile to Firestore /users/{newUid}
       const saveRes = await createStaffProfile(db, newUid, createdProfile);
       if (!saveRes.success) {
+        if (authIdentityCreated && authUserForCleanup) {
+          try { await deleteAuthUser(authUserForCleanup); } catch { /* Keep the Firestore failure as the primary error. */ }
+        }
         return {
           success: false,
           message: authIdentityCreated
@@ -647,16 +682,20 @@ export function AuthProvider({ children }) {
         }
         return { 
           success: true, 
-          message: `Account proposed for "${createdProfile.name}". Sent to Store Owner for approval.` 
+          message: `Account proposed for "${createdProfile.name}" and sent to Store Owner for approval. A verification email was sent; the user must verify it before signing in.`
         };
       }
 
       return { 
         success: true, 
-        message: `Staff member "${createdProfile.name}" created and activated successfully!` 
+        message: `Staff member "${createdProfile.name}" created. A verification email was sent; the user must verify it before signing in.`
       };
     } catch (error) {
       console.error('Error creating staff account:', error);
+      if (authIdentityCreated && authUserForCleanup) {
+        try { await deleteAuthUser(authUserForCleanup); } catch { /* The message below describes the original failure. */ }
+      }
+      try { if (secondaryAuth.currentUser) await signOut(secondaryAuth); } catch { /* Secondary auth cleanup is best-effort. */ }
       if (error.code === 'auth/email-already-in-use') {
         return { success: false, message: 'An account with this email address already exists.' };
       }

@@ -165,6 +165,10 @@ Automated regression tests are in `tests/`, `functions/` and the relevant source
 
 7. `DataProvider` starts only the business collection listeners required by that user's permissions. `ShopProvider` separately listens to `shop_settings/default`.
 
+## Email verification for provisioned accounts
+
+The Super Admin store setup and the staff creation flow validate email syntax, then Firebase Authentication creates the account and sends a verification email. The profile is marked `emailVerificationRequired`; password sign-in stays blocked until the recipient opens the link. Existing profiles without that flag keep their current login behavior. Firebase does not provide a safe API to check whether an arbitrary address belongs to a Google account before sending mail; verification confirms that the person can receive and open mail at that address. This uses Firebase Authentication's built-in email action, not Cloud Functions, and works on Spark within Firebase's current address-verification email quota.
+
 
 
 Firebase Auth uses browser session persistence. The sidebar width/compact preference is stored in localStorage. The business collection listeners update React state; they do not use localStorage as the database backup.

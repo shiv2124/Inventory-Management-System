@@ -284,7 +284,8 @@ service cloud.firestore {
                'id', 'uid', 'name', 'email', 'roleId', 'isActive',
                'storeId',
                'status', 'storeName', 'createdBy', 'createdByUid',
-               'createdAt', 'updatedAt', 'isActive ', 'createdAt '
+               'createdAt', 'updatedAt', 'isActive ', 'createdAt ',
+               'emailVerificationRequired'
              ]) &&
              (isUpdate || (!('isActive ' in data) && !('createdAt ' in data))) &&
              (!('isActive ' in data) || data['isActive '] is bool) &&
@@ -295,6 +296,7 @@ service cloud.firestore {
              data.roleId is string && data.roleId.size() >= 1 && data.roleId.size() <= 100 &&
              data.storeId is string && data.storeId.size() >= 1 && data.storeId.size() <= 100 && !data.storeId.matches('.*[/].*') &&
              data.isActive is bool &&
+             (!('emailVerificationRequired' in data) || data.emailVerificationRequired is bool) &&
              (!('status' in data) || (data.status in ['ACTIVE', 'PENDING_APPROVAL', 'INACTIVE', 'DEACTIVATED'])) &&
              isOptionalString(data, 'storeName', 100) &&
              isOptionalString(data, 'createdBy', 100) &&
@@ -754,7 +756,7 @@ service cloud.firestore {
       allow update: if isActiveStaff() && staffUsage(uid)
         && resource.data.get('storeId', '') == myStoreId()
         && request.resource.data.get('storeId', '') == myStoreId()
-        && areImmutableFieldsUnchanged(['storeId', 'accountType', 'createdAt', 'createdByUid', 'id', 'uid', 'createdBy', 'isActive ', 'createdAt '])
+        && areImmutableFieldsUnchanged(['storeId', 'accountType', 'createdAt', 'createdByUid', 'id', 'uid', 'createdBy', 'isActive ', 'createdAt ', 'emailVerificationRequired'])
         && membershipMatchesAfter(uid, myStoreId(), request.resource.data)
         && isValidUser(request.resource.data, uid, true)
         && (

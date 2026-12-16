@@ -1,0 +1,9 @@
+.pr-review-dialog { max-width: 780px; }
+.pr-review-table { table-layout: fixed; min-width: 620px; }
+.pr-review-table .pr-requested-col { width: 88px; }
+.pr-review-table .pr-approved-col { width: 96px; }
+.pr-review-table .pr-decision-col { width: 132px; }
+.pr-review-table :is(th, td) { padding: 12px 14px; vertical-align: middle; }
+.pr-review-table td:first-child { overflow-wrap: anywhere; }
+
+.pr-review-readonly .pr-decision-col { width: 104px; }

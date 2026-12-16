@@ -1,0 +1,37 @@
+@layer components {
+  .sidebar-item { @apply w-full flex items-center transition-all duration-150 cursor-pointer relative rounded-xl font-semibold; }
+  .sidebar-item-expanded { @apply flex-row justify-between px-3 py-2.5; font-size: var(--sidebar-font-size); }
+  .sidebar-item-compact { @apply flex-col justify-center py-2.5 px-1 gap-1 text-[10px]; }
+  .sidebar-item-active { @apply text-white shadow-sm shadow-blue-600/20; background: var(--primary-color); }
+  .sidebar-item-inactive { @apply text-slate-600 hover:bg-slate-100/90 hover:text-slate-900; }
+  .sidebar-group-active { @apply bg-slate-100/90 text-slate-900; }
+  .sidebar-subitem { @apply flex items-center justify-between rounded-lg pl-3 pr-1.5 py-1.5 font-medium cursor-pointer transition-all duration-150; font-size: var(--sidebar-font-size); }
+  .sidebar-subitem-active { @apply text-white shadow-xs shadow-blue-600/20 font-semibold; background: var(--primary-color); }
+  .sidebar-subitem-inactive { @apply text-slate-600 hover:bg-slate-100 hover:text-slate-900; }
+  .dropdown-trigger { @apply w-full flex items-center justify-between gap-2 border px-3 py-2 text-left font-medium transition-colors cursor-pointer bg-slate-50 text-slate-900 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/15 focus-visible:border-blue-600 disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed; min-height: var(--control-height); border-radius: var(--control-radius); border-color: var(--border-color); font-size: var(--body-font-size); }
+  .dropdown-trigger:focus:not(:disabled) {
+    @apply outline-none ring-2 ring-primary/15;
+    border-color: var(--primary-color);
+    background: var(--surface-color);
+  }
+  .dropdown-open { @apply bg-white ring-2 ring-blue-100; border-color: var(--primary-color); }
+  .searchable-dropdown { @apply cursor-text; }
+  .searchable-dropdown:focus-within { @apply outline-none ring-2 ring-primary/15; border-color: var(--primary-color); background: var(--surface-color); }
+  .dropdown-search-input { @apply w-full min-w-0 bg-transparent border-0 outline-none text-inherit placeholder:text-slate-400; font: inherit; }
+  .dropdown-menu { @apply z-50 w-full max-h-52 overflow-y-auto border shadow-xl py-1 text-xs; border-color: var(--border-color); border-radius: var(--panel-radius); background: var(--surface-color); }
+  .menu-panel { @apply border shadow-xl overflow-y-auto; max-height: calc(100dvh - 6rem); border-color: var(--border-color); border-radius: var(--panel-radius); background: var(--surface-color); }
+  .menu-item { @apply w-full flex items-center gap-2 text-left px-3 py-2 text-xs rounded-lg transition-colors cursor-pointer hover:bg-primary hover:text-white; }
+  .dropdown-option { @apply w-full text-left px-3 py-2 flex items-center justify-between gap-2 cursor-pointer transition-colors text-slate-900 hover:bg-slate-100; font-size: var(--body-font-size); }
+  .dropdown-option-selected { @apply font-semibold; background: var(--primary-soft-color); color: var(--primary-color); }
+  .dropdown-option-highlighted { @apply text-white font-semibold hover:bg-primary; background: var(--primary-color); }
+  .dropdown-option:hover:not(:disabled) { background: var(--primary-color); color: white; }
+  .dropdown-option:disabled { opacity: 0.45; cursor: not-allowed; }
+  .dropdown-create { @apply border-t border-slate-100 mt-0.5 font-semibold; color: var(--primary-color); }
+  .dropdown-create.dropdown-option-highlighted { @apply text-white; }
+}
+
+/* Outside the components layer so nested text utilities cannot override selection contrast. */
+.dropdown-option:not(:disabled):is(:hover, .dropdown-option-highlighted),
+.dropdown-option:not(:disabled):is(:hover, .dropdown-option-highlighted) * {
+  color: white;
+}

@@ -1,0 +1,205 @@
+{
+  "verifiedDate": "2026-12-10",
+  "canonicalRules": "firestore.rules",
+  "rulesSHA256": "03179ff156be28e7f9b11a7ba5ef1f9af07fbd96cafec29e52b23c939c1ce616",
+  "attachments": {
+    "updated": {
+      "attachmentId": "4005bbfb-0216-4353-8ad8-92845bf883ee",
+      "normalizedSHA256": "286b90282bed48350f33591368616dd7e86d0888d50f2f74dcb750746191a980"
+    },
+    "older": {
+      "attachmentId": "c6c89258-fecf-410c-824a-50503da1fb53",
+      "normalizedSHA256": "00cb15e0f6214141db22663ce1f6ec3a44a77cdb9ea413d58efd854e0fc32401"
+    }
+  },
+  "environment": {
+    "kind": "local Firestore emulator",
+    "projectId": "demo-pulsestore-rules",
+    "emulatorVersion": "1.22.0",
+    "productionDataAccessed": true,
+    "deployed": true,
+    "uiLayoutChanged": false,
+    "runtime": "Firebase Spark client SDK + Firestore Rules"
+  },
+  "results": {
+    "emulatorTests": {
+      "passed": 32,
+      "failed": 0,
+      "command": "npm run test:rules"
+    },
+    "unitAndServiceTests": {
+      "passed": 84,
+      "failed": 0
+    },
+    "productionBuild": "passed; existing bundle-size warning",
+    "focusedLint": "4 context-pattern errors (effect state reset and mixed context exports), 3 hook-dependency warnings; service files pass",
+    "sparkIntegrationTests": {
+      "passed": 16,
+      "failed": 0,
+      "command": "npm run test:spark"
+    }
+  },
+  "scope": [
+    "restricted catalog queries and legacy-price protection",
+    "active/inactive staff and stale legacy flag",
+    "category/subcategory/brand/product creation and proposals",
+    "independent catalog approval and denied self-approval",
+    "catalog uniqueness and ordinary edits",
+    "supplier creation",
+    "staff proposal and independent approval",
+    "role proposal/edit, independent approval, owner-only margin authority",
+    "PR creation and gateway review",
+    "PO gateway creation and review",
+    "GRN MRP/expiry allocation and idempotency",
+    "margin inheritance and privacy",
+    "price review/activation",
+    "actual Firestore checkout and private cost allocation",
+    "cashier-owned receipt/cart/register reads",
+    "stock adjustment and ledger",
+    "direct write bypass denials"
+  ],
+  "releasePrerequisites": [
+    "Refresh updated frontend",
+    "Owner must select actual margin thresholds",
+    "Reconcile existing opening stock separately before selling its unallocated balances"
+  ],
+  "limitations": [
+    "8 distinct products per bill, 8 receipt allocations per line in current Spark implementation",
+    "No live test sale/GRN or browser keyboard verification",
+    "Legacy Spot Purchase remains outside verified batch pilot",
+    "Opening batch reconciliation remains pending owner instructions",
+    "Automatic supplier email unavailable without an external sending service"
+  ],
+  "changedRuntimeFiles": [
+    "functions/pricing.js",
+    "functions/sales.js",
+    "src/context/SalesContext.jsx",
+    "src/data/permissions.js"
+  ],
+  "testSources": [
+    "tests/firestore.rules.test.mjs",
+    "functions/pricing.test.js",
+    "functions/testSupport/fakeFirestore.js",
+    "tests/spark.test.mjs"
+  ],
+  "livePreservation": {
+    "deletedBusinessRecords": 0,
+    "products": 62,
+    "PRs": 15,
+    "POs": 18,
+    "GRNs": 11,
+    "stockedProducts": 23,
+    "stockUnits": 597
+  },
+  "readReduction": {
+    "date": "2026-12-10",
+    "scopedMetadataTests": 3,
+    "singleProductMetadataPaths": 13,
+    "unrelatedCategoriesInFixture": 500,
+    "transactionReadsDeduplicatedPerAttempt": true,
+    "productionDataAccessedThisChange": false,
+    "rulesChangedThisChange": false,
+    "manualGuide": "IMS_Pricing_Batch_Permissions_Test_Guide.md"
+  },
+  "pricingUIReview": {
+    "localBrowserPages": 8,
+    "productionReads": 0,
+    "productionWrites": 0,
+    "displayInteractionsFirebaseRequests": 0,
+    "marginPolicyWrites": 3,
+    "batchCardReadsAfterPreload": 0,
+    "preserved": "Existing maker-checker and shared keyboard components",
+    "knownLint": "Existing mixed-export/context diagnostics remain"
+  },
+  "compactUIReview": {
+    "browserViews": 9,
+    "mobileViews": 3,
+    "wholeUnitWheelStepping": "passed",
+    "typedDecimals": "passed",
+    "keyboardFocus": "passed",
+    "editDetailsConsistency": "details cards only",
+    "temporarySettingsTools": "UI and dedicated logic removed",
+    "productionReads": 0,
+    "productionWrites": 0,
+    "testCountNote": "Dedicated tests for removed import/reset/preparation tools were retired; a rejection test covers the removed preparation action."
+  },
+  "directPriceManagement": {
+    "permissionLabel": "Manage selling prices",
+    "stableStoredPermission": "pricing_approve",
+    "proposalWorkflow": false,
+    "shelfConfirmation": false,
+    "mrpProtection": "Reject conflicting price changes",
+    "scheduledActivation": false,
+    "existingStockReconciled": false,
+    "productionBusinessWrites": 0,
+    "historicalProposals": "retained read-only"
+  },
+  "existingStockDemoSetup": {
+    "date": "2026-12-10",
+    "project": "YOUR_2_0_FIREBASE_PROJECT_ID",
+    "stockedProducts": 23,
+    "units": 597,
+    "batches": 23,
+    "receiptLayers": 26,
+    "sellableUnits": 597,
+    "pending": 0,
+    "blocked": 0,
+    "unallocated": 0,
+    "deletes": 0,
+    "productQuantitiesUnchanged": true,
+    "activeSellingPricesUnchanged": true,
+    "historicalPOsAndGRNsUnchanged": true,
+    "stockMovementsUnchanged": true,
+    "zeroStockProductAndCostRecordsUnchanged": 39,
+    "authorizedDemoValues": true,
+    "rulesPublished": true
+  },
+  "priceManagement": {
+    "date": "2026-12-10",
+    "route": "/items/pricing",
+    "viewPermission": "pricing_view",
+    "viewPermissionGrantsFinancialAccess": false,
+    "rulesPublished": true,
+    "liveBusinessDataReadOrChanged": false,
+    "usesExistingSnapshotProviders": true,
+    "newPollingTimers": 0,
+    "browserChecks": [
+      "desktop and mobile layout",
+      "Enter focus and price preview/save",
+      "MRP conflict prevents save",
+      "restricted financial fields",
+      "filtered receipt provenance",
+      "GRN success notification"
+    ],
+    "temporaryFixtures": "outside project under C:/Users/Admin/.codex/previews/ims-pricing-20261210",
+    "knownLimitations": [
+      "older source metadata may be unavailable",
+      "existing shared margin-policy epoch invalidates prior stock eligibility",
+      "existing GRN effect-reset lint diagnostic remains"
+    ]
+  },
+  "pricingNavigationCleanup": {
+    "route": "/items/products/pricing",
+    "sidebarPricingEntry": false,
+    "notificationLocation": [
+      "Products sidebar entry",
+      "Manage Pricing catalog button"
+    ],
+    "clickableBreadcrumbs": "nested product pricing only",
+    "unallocatedWorklist": "Stock Overview only",
+    "priceActivationSafetyUnchanged": true,
+    "rulesChanged": false,
+    "productionDataAccessed": false,
+    "browserChecks": [
+      "nested navigation and return links",
+      "product and pricing badge agreement",
+      "category and invoice search",
+      "no batch accordions",
+      "stock source table visibility",
+      "cashier permissions",
+      "mobile layout",
+      "GRN feedback"
+    ],
+    "temporaryFixturesOutsideProject": true
+  }
+}

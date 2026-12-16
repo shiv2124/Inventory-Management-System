@@ -1,0 +1,35 @@
+{
+  "name": "supermarket-ims",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "firebase:login": "npx --yes firebase-tools login",
+    "firebase:deploy": "npx --yes firebase-tools deploy --only \"firestore:rules,firestore:indexes\"",
+    "dev": "vite",
+    "build": "vite build",
+    "lint": "eslint .",
+    "test:rules": "node --test tests/firestore.rules.test.mjs",
+    "preview": "vite preview",
+    "test:spark": "node --test tests/spark.test.mjs"
+  },
+  "dependencies": {
+    "@tailwindcss/vite": "^4.3.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.5"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.1.2",
+    "eslint": "^10.13.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "eslint-plugin-react-refresh": "^0.5.7",
+    "firebase": "^13.4.0",
+    "globals": "^17.13.0",
+    "tailwindcss": "^4.3.4",
+    "vite": "^8.3.5"
+  }
+}

@@ -1,0 +1,36 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+.tmp-rbac/
+.tmp/
+.tmp*.mjs
+.env
+.env.*
+!.env.example
+*.zip
+# Demo inventory values and local design exports are not part of the public source repo.
+/docs/Existing_Stock_Demo_Values.csv
+/outputs/
+# Local previews, audit snapshots and downloaded verification tools.
+temp/
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?

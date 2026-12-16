@@ -1,0 +1,10 @@
+@layer base {
+  body { margin: 0; font-family: var(--app-font-family); background-color: var(--page-background); color: var(--text-color); }
+}
+.font-editorial { font-family: 'Playfair Display', Georgia, serif; }
+
+/* Popups are portaled outside #root, so only background scroll containers are locked. */
+html.modal-open, html.modal-open body,
+html.modal-open #root :is(.page-viewport, .overflow-y-auto, .overflow-auto) {
+  overflow: hidden;
+}

@@ -1,0 +1,2 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {createSparkGateway} from '../src/services/sparkGateway.js';
+test('oversized command rejects before any Firebase database object is used',async()=>{const invoke=createSparkGateway({},()=> 'fixture-user');await assert.rejects(invoke({action:'receive',receivedItems:[{quantity:'700000000000000000000000000'}]}),e=>e.code==='invalid-argument');await assert.rejects(invoke({action:'createPO',order:{notes:'N'.repeat(251)}}),e=>e.code==='invalid-argument');});

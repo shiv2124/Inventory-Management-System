@@ -1,0 +1,9 @@
+.pr-prepare-dialog { max-width: 1040px; }
+.pr-prepare-table { table-layout: auto; min-width: 980px; }
+.pr-prepare-table .pr-po-qty-col { width: 112px; }
+.pr-prepare-table .pr-supplier-col { width: 260px; }
+.pr-prepare-table .pr-cost-col { width: 144px; }
+.pr-prepare-table :is(th, td) { padding: 12px 14px; vertical-align: middle; }
+.pr-prepare-table td:first-child { overflow-wrap: anywhere; }
+
+.pr-prepare-table td:last-child .number-input { width: 112px; max-width: 100%; }

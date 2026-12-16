@@ -1,0 +1,34 @@
+import { useRef } from 'react';
+import { useAuth } from '../../context/AuthContext';
+import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
+import ModalPortal from '../ui/ModalPortal';
+import ModalCloseButton from '../ui/ModalCloseButton';
+import Table, { TableScroll } from '../ui/Table';
+
+export default function GRNDetailsModal({ receipt, onClose }) {
+  const ref = useRef(null);
+  const { can } = useAuth();
+  useModalFocusTrap(true, onClose, ref);
+  return <ModalPortal onClose={onClose}><div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs p-4 flex items-center justify-center">
+    <section ref={ref} role="dialog" aria-modal="true" aria-label={`Goods receipt ${receipt.grnNumber}`} className="bg-white rounded-2xl w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
+      <header className="px-6 py-4 border-b flex justify-between gap-3"><div><h3 className="font-bold">{receipt.grnNumber}</h3><p className="text-xs text-slate-500 mt-1">{receipt.supplierName} · {receipt.poNumber} · Invoice {receipt.invoiceNumber}</p></div><ModalCloseButton onClick={onClose} /></header>
+      <div className="p-6 overflow-y-auto space-y-4 text-xs">
+        <p>Accepted {receipt.totalAcceptedQty} · Damaged {receipt.totalDamagedQty} · Recorded by {receipt.receivedBy}</p>
+        <TableScroll><Table><thead><tr><th>Product / SKU</th><th>Accepted</th><th>Damaged</th><th>Accepted batch qty</th><th>Expiry date</th><th>Batch</th>{can('mrp_view')&&<th>Printed MRP</th>}</tr></thead>
+          <tbody>{(receipt.receivedItems || []).flatMap((item, index) => {
+            const groups = item.batchAllocations?.length ? item.batchAllocations : [{ quantity: item.receivedQty || 0, expiryDate: item.expiryDate || '', batchId: item.batchNumber || '', mrp: null, legacy: true }];
+            return groups.map((group, groupIndex) => <tr key={`${item.productId}-${index}-${groupIndex}`} className={groups.length > 1 ? 'grn-batch-row' : undefined}>
+              <td>{groupIndex === 0 && <><p className="font-semibold">{item.productName}{groups.length > 1 && <span className="ml-2 badge badge-info">{groups.length} batches</span>}</p><div className="text-slate-400 font-mono">{item.sku || item.barcode || '—'}</div></>}</td>
+              <td className="font-semibold text-emerald-700">{groupIndex === 0 ? item.receivedQty : '—'}</td>
+              <td className="font-semibold text-rose-600">{groupIndex === 0 ? item.damagedQty : '—'}</td>
+              <td>{group.quantity || 0}</td>
+              <td>{group.expiryDate || 'No expiry recorded'}</td>
+              <td className="font-mono text-[10px] break-all">{group.batchNumber || group.batchId || (group.legacy ? 'Legacy receipt' : '—')}</td>
+              {can('mrp_view')&&<td className="whitespace-nowrap">{group.mrp != null && Number(group.mrp) > 0 ? `₹${Number(group.mrp).toFixed(2)}` : 'Not recorded'}</td>}
+            </tr>);
+          })}</tbody></Table></TableScroll>
+        {receipt.notes && <p>Notes: {receipt.notes}</p>}
+      </div>
+    </section>
+  </div></ModalPortal>;
+}

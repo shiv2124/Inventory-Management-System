@@ -1,0 +1,1864 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions (Optimized for CEL Expression Count)
+    // ===============================================================
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isAuthenticated() {
+      return signedIn();
+    }
+
+    function profilePath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+
+    function myProfile() {
+      return get(profilePath()).data;
+    }
+
+    function myStoreId() {
+      return myProfile().get('storeId', '');
+    }
+
+    function storeDocumentPath(storeId) {
+      return /databases/$(database)/documents/stores/$(storeId);
+    }
+
+    function storeIsActive(storeId) {
+      return storeId is string && storeId.size() >= 1 && storeId.size() <= 100
+        && exists(storeDocumentPath(storeId))
+        && get(storeDocumentPath(storeId)).data.get('status', 'ACTIVE') == 'ACTIVE';
+    }
+
+    function isSuperAdmin() {
+      return signedIn() && exists(profilePath())
+        && myProfile().get('accountType', '') == 'SUPER_ADMIN'
+        && myProfile().get('isActive', false) == true;
+    }
+
+    function isProfileActive(p) {
+      return (('roleId' in p) && p.roleId == 'role_admin') ||
+             p.get('isActive', p.get('isActive ', false)) == true;
+    }
+
+    function isActiveStaff() {
+      let profile = myProfile();
+      let storeId = profile.get('storeId', '');
+      return signedIn() && profile.get('accountType', '') != 'SUPER_ADMIN'
+        && isProfileActive(profile)
+        && storeId is string && storeId.size() > 0
+        && storeIsActive(storeId);
+    }
+
+    function storeAccess(storeId) {
+      let profile = myProfile();
+      let ownStore = profile.get('storeId', '');
+      return signedIn() && profile.get('accountType', '') != 'SUPER_ADMIN'
+        && isProfileActive(profile) && ownStore == storeId
+        && storeIsActive(ownStore);
+    }
+
+    function isOwnerProfile(p) {
+      return ('roleId' in p) && p.roleId == 'role_admin';
+    }
+
+    function isOwner() {
+      let profile = myProfile();
+      return signedIn() && profile.get('roleId', '') == 'role_admin';
+    }
+
+    function rolePath(rId) {
+      return /databases/$(database)/documents/stores/$(myStoreId())/roles/$(rId);
+    }
+
+    function roleData(rId) {
+      return get(rolePath(rId)).data;
+    }
+
+    function roleExists(rId) {
+      return rId is string &&
+             rId.size() >= 1 &&
+             rId.size() <= 100 &&
+             !rId.matches('.*[/].*') &&
+             exists(rolePath(rId));
+    }
+
+    function hasRole() {
+      return signedIn() && exists(profilePath()) &&
+             isProfileActive(myProfile()) &&
+             ('roleId' in myProfile()) &&
+             exists(rolePath(myProfile().roleId));
+    }
+
+    function myRole() {
+      return roleData(myProfile().roleId);
+    }
+
+    function rolePermissionsSubset(targetRole, callerRole) {
+      return targetRole.get('permissions', []).hasOnly(callerRole.get('permissions', []));
+    }
+
+    function profileHasAnyPerm(profile, perms) {
+      // Use the store id already present in the verified user's profile. The
+      // previous version called rolePath()/myStoreId() and checked exists()
+      // before reading the same role, expanding every permission check into
+      // repeated profile and role lookups. Firestore's CEL expression limit
+      // made otherwise valid multi-document catalog and stock writes fail.
+      return isOwnerProfile(profile) || (
+        isProfileActive(profile)
+        && ('roleId' in profile)
+        && profile.get('storeId', '') is string
+        && profile.get('storeId', '').size() > 0
+        && get(/databases/$(database)/documents/stores/$(profile.storeId)/roles/$(profile.roleId)).data.get('permissions', []).hasAny(perms));
+    }
+
+    function hasAnyPerm(perms) {
+      let profile = myProfile();
+      return signedIn() && profileHasAnyPerm(profile, perms);
+    }
+
+    function can(p) {
+      return hasAnyPerm([p]);
+    }
+
+    function canAccessCounter(counterId) {
+      return isOwner() ||
+             (counterId == 'pr' && can('pr_create')) ||
+             (counterId == 'po' && hasAnyPerm(['po_create', 'spot_purchase'])) ||
+             (counterId == 'grn' && hasAnyPerm(['grn_create', 'spot_purchase'])) || (counterId.matches('sales_[0-9]{4}') && can('pos_billing'));
+    }
+
+    function approvalPath(apprId) {
+      return /databases/$(database)/documents/stores/$(myStoreId())/approvals/$(apprId);
+    }
+
+    function isOwnerId(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+             email.size() <= 150 &&
+             email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      let value = data.get(field, '');
+      return value is string && value.size() <= maxLen;
+    }
+
+    function isOptionalNullableString(data, field, maxLen) {
+      let value = data.get(field, null);
+      return value == null || (value is string && value.size() <= maxLen);
+    }
+
+    function isRootCategory(data) {
+      return !('parentId' in data) || data.parentId == null;
+    }
+
+    function isSubCategory(data) {
+      return ('parentId' in data) && data.parentId != null;
+    }
+
+    function isApprovalRootCategory(data) {
+      return ('itemData' in data) &&
+             data.itemData is map &&
+             isRootCategory(data.itemData);
+    }
+
+    function isApprovalSubCategory(data) {
+      return ('itemData' in data) &&
+             data.itemData is map &&
+             isSubCategory(data.itemData);
+    }
+
+    function validPermissions() {
+      return [
+        // Products (9)
+        'products_view', 'products_propose', 'products_create', 'products_edit',
+        'products_delete', 'products_approve', 'products_view_cost',
+        'products_price_edit', 'products_archive',
+        // Categories (6)
+        'categories_view', 'categories_propose', 'categories_create',
+        'categories_edit', 'categories_delete', 'categories_approve',
+        // Sub-Categories (6)
+        'subcategories_view', 'subcategories_propose', 'subcategories_create',
+        'subcategories_edit', 'subcategories_delete', 'subcategories_approve',
+        // Brands (6)
+        'brands_view', 'brands_propose', 'brands_create',
+        'brands_edit', 'brands_delete', 'brands_approve',
+        // Stock (3)
+        'stock_view', 'stock_ledger_view', 'stock_adjust',
+        // Procurement & Receiving (11)
+        'pr_view', 'pr_create', 'pr_approve',
+        'purchases_view', 'po_create', 'po_approve',
+        'grn_view', 'grn_create', 'grn_verify',
+        'suppliers_manage', 'spot_purchase',
+        // Sales & POS (7)
+        'pos_billing', 'pos_discount', 'pos_price_override',
+        'pos_void', 'sales_returns', 'sales_view', 'register_manage',
+        // Administration & Governance (6)
+        'users_manage', 'approve_staff', 'roles_manage',
+        'approve_roles', 'reports_view', 'audit_log_view',
+        'pricing_view', 'selling_price_view', 'pricing_request', 'pricing_approve', 'mrp_view', 'mrp_record', 'margin_view', 'margin_manage', 'margin_exceptions',
+        // Legacy bundle aliases (4)
+        'catalog_propose', 'categories_manage', 'brands_manage', 'approve_catalog'
+      ];
+    }
+
+    function criticalPermissions() {
+      return [
+        'pricing_approve', 'margin_manage', 'margin_exceptions', 'reports_view', 'pr_approve', 'po_approve', 'grn_verify', 'spot_purchase',
+        'products_approve', 'categories_approve', 'subcategories_approve', 'brands_approve',
+        'approve_staff', 'approve_roles',
+        'products_delete', 'categories_delete', 'subcategories_delete', 'brands_delete',
+        'roles_manage', 'users_manage', 'audit_log_view', 'pos_price_override', 'pos_void', 'register_manage'
+      ];
+    }
+
+    function legacyCriticalAliases() {
+      return ['categories_manage', 'brands_manage', 'approve_catalog'];
+    }
+
+    function isValidApprovalDocForRole(apprData, roleId, data, expectedType) {
+      return apprData.type == expectedType &&
+             apprData.status == 'PENDING' &&
+             ('submittedByUid' in apprData) &&
+             apprData.submittedByUid != request.auth.uid &&
+             ('itemData' in apprData) &&
+             apprData.itemData is map &&
+             (expectedType != 'ROLE_EDIT' || (('roleId' in apprData.itemData) && apprData.itemData.roleId == roleId)) &&
+             ('name' in apprData.itemData) &&
+             apprData.itemData.name == data.name &&
+             ('permissions' in apprData.itemData) &&
+             apprData.itemData.permissions == data.permissions;
+    }
+
+    function isValidNonOwnerRoleApproval(apprId, roleId, data, expectedType) {
+      return apprId is string &&
+             apprId.size() >= 1 &&
+             apprId.size() <= 128 &&
+             !apprId.matches('.*[/].*') &&
+             exists(approvalPath(apprId)) &&
+             isValidApprovalDocForRole(get(approvalPath(apprId)).data, roleId, data, expectedType) &&
+             getAfter(approvalPath(apprId)).data.status == 'APPROVED';
+    }
+
+    // ===============================================================
+    // Domain Validators (Concise & Expression-Efficient)
+    // ===============================================================
+
+    function isValidUser(data, uid, isUpdate) {
+      return hasRequiredFields(['name', 'email', 'roleId', 'isActive', 'storeId']) &&
+             hasOnlyAllowedFields([
+               'id', 'uid', 'name', 'email', 'roleId', 'isActive',
+               'storeId',
+               'status', 'storeName', 'createdBy', 'createdByUid',
+               'createdAt', 'updatedAt', 'isActive ', 'createdAt '
+             ]) &&
+             (isUpdate || (!('isActive ' in data) && !('createdAt ' in data))) &&
+             (!('isActive ' in data) || data['isActive '] is bool) &&
+             (!('id' in data) || data.id == uid) &&
+             (!('uid' in data) || data.uid == uid) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+             isValidEmail(data.email) &&
+             data.roleId is string && data.roleId.size() >= 1 && data.roleId.size() <= 100 &&
+             data.storeId is string && data.storeId.size() >= 1 && data.storeId.size() <= 100 && !data.storeId.matches('.*[/].*') &&
+             data.isActive is bool &&
+             (!('status' in data) || (data.status in ['ACTIVE', 'PENDING_APPROVAL', 'INACTIVE', 'DEACTIVATED'])) &&
+             isOptionalString(data, 'storeName', 100) &&
+             isOptionalString(data, 'createdBy', 100) &&
+             isOptionalString(data, 'createdByUid', 128);
+    }
+
+    function isValidRole(data, roleId) {
+      return hasRequiredFields(['name', 'permissions']) &&
+             hasOnlyAllowedFields([
+               'id', 'name', 'description', 'permissions', 'isSystem',
+               'approvalId', 'createdAt', 'updatedAt'
+             ]) &&
+             (!('id' in data) || data.id == roleId) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 40 &&
+             isOptionalString(data, 'description', 200) &&
+             data.permissions is list &&
+             data.permissions.size() <= 80 &&
+             data.permissions.hasOnly(validPermissions()) &&
+             (!('isSystem' in data) || data.isSystem is bool) &&
+             isOptionalString(data, 'approvalId', 128);
+    }
+
+    function isValidCategory(data, catId) {
+      return hasRequiredFields(['name', 'status']) &&
+             hasOnlyAllowedFields([
+               'id', 'name', 'parentId', 'status',
+               'createdBy', 'createdByUid', 'createdByRole',
+               'createdAt', 'updatedAt'
+             ]) &&
+             (!('id' in data) || data.id == catId) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 50 &&
+             (isRootCategory(data) || (data.parentId is string && data.parentId.size() >= 1 && data.parentId.size() <= 100 && data.parentId != catId)) &&
+             data.status is string && data.status in ['ACTIVE', 'PENDING_APPROVAL'] &&
+             isOptionalString(data, 'createdBy', 100) &&
+             isOptionalString(data, 'createdByUid', 128);
+    }
+
+    function isValidBrand(data, brandId) {
+      return hasRequiredFields(['name', 'status']) &&
+             hasOnlyAllowedFields([
+               'id', 'name', 'origin', 'status',
+               'createdBy', 'createdByUid', 'createdByRole',
+               'createdAt', 'updatedAt'
+             ]) &&
+             (!('id' in data) || data.id == brandId) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 50 &&
+             isOptionalString(data, 'origin', 100) &&
+             data.status is string && data.status in ['ACTIVE', 'PENDING_APPROVAL'] &&
+             isOptionalString(data, 'createdBy', 100) &&
+             isOptionalString(data, 'createdByUid', 128);
+    }
+
+    function hasProductSKU(data) {
+      return data.get('sku', null) is string && data.sku.size() > 0 && data.sku.size() <= 40
+        && data.sku.matches('.*\\S.*');
+    }
+
+    function isValidProduct(data, prodId) {
+      return hasRequiredFields(['name', 'status']) &&
+             hasOnlyAllowedFields([
+               'id', 'name', 'brand', 'brandId', 'categoryId', 'departmentId', 'subCategoryId',
+               'barcode', 'sku', 'unit', 'mrp',
+               'sellingPrice', 'gstPercent', 'returnable',
+               'stockRotation', 'stockQuantity', 'incomingQty', 'reorderLevel', 'preferredOrderQty',
+               'status', 'createdBy', 'createdByUid', 'createdByRole',
+               'createdAt', 'updatedAt', 'lastStockOperation'
+             ]) &&
+             (!('id' in data) || data.id == prodId) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             isOptionalString(data, 'brand', 100) &&
+             isOptionalNullableString(data, 'categoryId', 100) &&
+             isOptionalNullableString(data, 'departmentId', 100) &&
+             isOptionalNullableString(data, 'subCategoryId', 100) &&
+             isOptionalString(data, 'barcode', 40) &&
+             isOptionalString(data, 'sku', 40) &&
+             isOptionalString(data, 'unit', 30) &&
+             (!('mrp' in data) || (data.mrp is number && data.mrp >= 0 && data.mrp <= 100000)) &&
+             (!('sellingPrice' in data) || (data.sellingPrice is number && data.sellingPrice >= 0 && data.sellingPrice <= 100000)) &&
+             (!('stockQuantity' in data) || (data.stockQuantity is number && data.stockQuantity >= 0 && data.stockQuantity <= 100000)) &&
+             (!('incomingQty' in data) || (data.incomingQty is number && data.incomingQty >= 0 && data.incomingQty <= 100000)) &&
+             (!('returnable' in data) || data.returnable is bool) &&
+             data.status is string && data.status in ['ACTIVE', 'ARCHIVED', 'PENDING_APPROVAL'] &&
+             isOptionalString(data, 'createdBy', 100) &&
+             isOptionalString(data, 'createdByUid', 128);
+    }
+
+    function activeCategory(id) {
+      return id is string && id.size() > 0 && !id.matches('.*[/].*')
+        && get(/databases/$(database)/documents/stores/$(myStoreId())/categories/$(id)).data.status == 'ACTIVE';
+    }
+
+    function activeCategoryParent(data) {
+      let parentId = data.get('parentId', null);
+      return parentId == null || (parentId is string && parentId.size() > 0
+        && get(/databases/$(database)/documents/stores/$(myStoreId())/categories/$(parentId)).data.status == 'ACTIVE'
+        && isRootCategory(get(/databases/$(database)/documents/stores/$(myStoreId())/categories/$(parentId)).data));
+    }
+
+    function activeProductReferences(data) {
+      let catId = data.get('categoryId', '');
+      let cat = get(/databases/$(database)/documents/stores/$(myStoreId())/categories/$(catId)).data;
+      let parentId = cat.get('parentId', null);
+      let brandId = data.get('brandId', '');
+      return cat.status == 'ACTIVE'
+        && (parentId == null || (parentId is string && parentId.size() > 0
+          && activeRootCategory(parentId)))
+        && (data.get('departmentId', '') == '' || data.departmentId == cat.get('parentId', null) || data.departmentId == catId && isRootCategory(cat))
+        && (data.get('subCategoryId', null) == null || data.subCategoryId == catId && isSubCategory(cat))
+        && (data.get('brand', 'Store Brand') == 'Store Brand' || activeBrand(brandId, data.brand));
+    }
+    function activeRootCategory(parentId) {
+      let parent = get(/databases/$(database)/documents/stores/$(myStoreId())/categories/$(parentId)).data;
+      return parent.status == 'ACTIVE' && isRootCategory(parent);
+    }
+    function activeBrand(brandId, brandName) {
+      let brand = get(/databases/$(database)/documents/stores/$(myStoreId())/brands/$(brandId)).data;
+      return brandId is string && brandId.size() > 0 && !brandId.matches('.*[/].*')
+        && brand.status == 'ACTIVE' && brand.name == brandName;
+    }
+
+    function canUpdateProduct(id) {
+      let perms = myRole().permissions;
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return perms.hasAny(['products_edit', 'products_price_edit', 'products_archive', 'stock_adjust', 'spot_purchase', 'po_create', 'po_approve', 'products_approve', 'approve_catalog'])
+        && !changed.hasAny(['id', 'createdBy', 'createdByUid', 'createdByRole', 'createdAt'])
+        && (!changed.hasAny(['sellingPrice', 'mrp']) || perms.hasAny(['products_price_edit']))
+        && (!changed.hasAny(['stockQuantity']) || perms.hasAny(['stock_adjust', 'spot_purchase']))
+        && (!changed.hasAny(['incomingQty']) || perms.hasAny(['po_create', 'po_approve']))
+        && (!changed.hasAny(['status']) || (perms.hasAny(['products_archive']) && request.resource.data.status in ['ACTIVE', 'ARCHIVED'])
+          || (perms.hasAny(['products_approve', 'approve_catalog']) && resource.data.status == 'PENDING_APPROVAL' && request.resource.data.status == 'ACTIVE'))
+        && (!changed.hasAny(['name', 'brand', 'brandId', 'categoryId', 'departmentId', 'subCategoryId', 'barcode', 'sku', 'unit', 'gstPercent', 'returnable', 'stockRotation', 'reorderLevel', 'preferredOrderQty']) || perms.hasAny(['products_edit']));
+    }
+    function productIdentityValid(id) {
+      let data = request.resource.data;
+      let changed = data.diff(resource.data).affectedKeys();
+      return (!changed.hasAny(['name']) || getAfter(/databases/$(database)/documents/stores/$(myStoreId())/unique_keys/$(identityKey('products', 'name', data))).data.entityId == id)
+        && (!changed.hasAny(['sku']) || data.get('sku', '') == '' || getAfter(/databases/$(database)/documents/stores/$(myStoreId())/unique_keys/$(identityKey('products', 'sku', data))).data.entityId == id)
+        && (!changed.hasAny(['barcode']) || data.get('barcode', '') == '' || getAfter(/databases/$(database)/documents/stores/$(myStoreId())/unique_keys/$(identityKey('products', 'barcode', data))).data.entityId == id);
+    }
+    function productReferencesValid() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      let data = request.resource.data;
+      return (!changed.hasAny(['categoryId']) || activeCategory(data.get('categoryId', '')))
+        && (!changed.hasAny(['brand', 'brandId']) || data.get('brand', 'Store Brand') == 'Store Brand'
+          || activeBrand(data.get('brandId', ''), data.get('brand', '')));
+    }
+    function productUpdateValid(id) {
+      let data = request.resource.data;
+      let changed = data.diff(resource.data).affectedKeys();
+      return data.keys().hasOnly(['id','name','brand','brandId','categoryId','departmentId','subCategoryId','barcode','sku','unit','mrp','sellingPrice','gstPercent','returnable','stockRotation','stockQuantity','incomingQty','reorderLevel','preferredOrderQty','status','createdBy','createdByUid','createdByRole','createdAt','updatedAt','lastStockOperation'])
+        && (!('id' in data) || data.id == id)
+        && (!changed.hasAny(['name']) || (data.name is string && data.name.size() > 0 && data.name.size() <= 100))
+        && (!changed.hasAny(['sku']) || (data.sku is string && data.sku.size() <= 40))
+        && (!changed.hasAny(['barcode']) || (data.barcode is string && data.barcode.size() <= 40))
+        && (!changed.hasAny(['stockQuantity']) || (data.stockQuantity is number && data.stockQuantity >= 0 && data.stockQuantity <= 100000))
+        && (!changed.hasAny(['incomingQty']) || (data.incomingQty is number && data.incomingQty >= 0 && data.incomingQty <= 10000000))
+        && (!changed.hasAny(['reorderLevel']) || (data.reorderLevel is number && data.reorderLevel >= 0 && data.reorderLevel <= 10000))
+        && (!changed.hasAny(['preferredOrderQty']) || (data.preferredOrderQty is number && data.preferredOrderQty >= 0 && data.preferredOrderQty <= 100000))
+        && data.mrp == resource.data.get('mrp', 0)
+        && data.sellingPrice == resource.data.get('sellingPrice', 0)
+        && (!changed.hasAny(['status']) || data.status in ['ACTIVE','ARCHIVED','PENDING_APPROVAL']);
+    }
+    function stockAdjustmentValid(id) {
+      let operation = request.resource.data.get('lastStockOperation', {});
+      let movementPath = /databases/$(database)/documents/stores/$(myStoreId())/stock_movements/$(operation.get('id', '_'));
+      let movement = getAfter(movementPath).data;
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return can('stock_adjust')
+        && changed.hasOnly(['stockQuantity', 'updatedAt', 'lastStockOperation'])
+        && operation.get('type', '') == 'ADJUSTMENT'
+        && request.resource.data.stockQuantity is number
+        && request.resource.data.stockQuantity >= 0 && request.resource.data.stockQuantity <= 100000
+        && !exists(movementPath) && movement.productId == id
+        && movement.userId == request.auth.uid
+        && movement.deltaQuantity == request.resource.data.stockQuantity - resource.data.stockQuantity
+        && movement.balanceAfter == request.resource.data.stockQuantity
+        && movement.type in ['ADJUST_ADD', 'ADJUST_DEDUCT'];
+    }
+    function ownerProductBounds() {
+      return request.resource.data.get('name','').size() > 0 && request.resource.data.name.size() <= 100
+        && request.resource.data.get('sku','').size() <= 40 && request.resource.data.get('barcode','').size() <= 40
+        && request.resource.data.get('stockQuantity',0) >= 0 && request.resource.data.get('stockQuantity',0) <= 100000
+        && request.resource.data.get('reorderLevel',0) >= 0 && request.resource.data.get('reorderLevel',0) <= 10000;
+    }
+    function canUpdateIncoming() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['incomingQty', 'updatedAt'])
+        && hasAnyPerm(['po_create', 'po_approve'])
+        && request.resource.data.incomingQty is number && request.resource.data.incomingQty >= 0 && request.resource.data.incomingQty <= 10000000;
+    }
+
+    function canCreateProduct(id) {
+      let data = request.resource.data;
+      let perms = myRole().permissions;
+      return perms.hasAny(['products_create', 'products_approve', 'approve_catalog'])
+        && hasProductSKU(data)
+        && !data.keys().hasAny(['purchasePrice', 'costPrice', 'marginPercent'])
+        && data.status == 'ACTIVE'
+        && (perms.hasAny(['products_approve', 'approve_catalog']) || data.get('createdByUid', request.auth.uid) == request.auth.uid);
+    }
+    function canResolveCatalog(data) {
+      let perms = myRole().permissions;
+      let permission = data.type == 'PRODUCT' ? 'products_approve' : data.type == 'BRAND' ? 'brands_approve' : (data.type == 'SUBCATEGORY' || data.type == 'CATEGORY' && data.itemData.get('parentId', null) != null) ? 'subcategories_approve' : 'categories_approve';
+      // storeAccess() on the containing match already verifies active staff
+      // membership and active store status.
+      return catalogType(resource.data.type)
+        && perms.hasAny([permission, 'approve_catalog'])
+        && resource.data.submittedByUid != request.auth.uid && resource.data.status == 'PENDING'
+        && data.status in ['APPROVED', 'REJECTED'] && isValidApprovalResolution(data);
+    }
+
+    function validCatalogApprovalResult(data) {
+      let targetId = data.get('itemData', {}).get('id', '');
+      return data.status != 'APPROVED' || !(data.type in ['PRODUCT', 'CATEGORY', 'SUBCATEGORY', 'BRAND'])
+        || (data.type == 'PRODUCT'
+          && getAfter(/databases/$(database)/documents/stores/$(myStoreId())/products/$(targetId)).data.status == 'ACTIVE'
+          // New products already validate references in their own create rule.
+          && (!exists(/databases/$(database)/documents/stores/$(myStoreId())/products/$(targetId))
+            || activeProductReferences(getAfter(/databases/$(database)/documents/stores/$(myStoreId())/products/$(targetId)).data)))
+        || (data.type in ['CATEGORY', 'SUBCATEGORY']
+          && getAfter(/databases/$(database)/documents/stores/$(myStoreId())/categories/$(targetId)).data.status == 'ACTIVE'
+          && activeCategoryParent(getAfter(/databases/$(database)/documents/stores/$(myStoreId())/categories/$(targetId)).data))
+        || (data.type == 'BRAND'
+          && getAfter(/databases/$(database)/documents/stores/$(myStoreId())/brands/$(targetId)).data.status == 'ACTIVE');
+    }
+
+    function isValidProductCost(data, costId) {
+      return hasRequiredFields(['purchasePrice']) &&
+             hasOnlyAllowedFields([
+               'id', 'productId', 'purchasePrice', 'costPrice', 'marginPercent', 'updatedAt', 'openingCosts', 'openingSetup'
+             ]) &&
+             (!('id' in data) || data.id == costId) &&
+             (!('productId' in data) || data.productId == costId) &&
+             data.purchasePrice is number && data.purchasePrice >= 0 && data.purchasePrice <= 10000000;
+    }
+
+    function isValidApprovalItemData(itemData, approvalType) {
+      return itemData is map &&
+             itemData.size() <= 40 &&
+             itemData.keys().hasOnly([
+               'id', 'uid', 'name', 'email', 'roleId', 'isActive', 'status', 'storeId',
+               'storeName', 'description', 'permissions', 'oldPermissions',
+               'parentId', 'origin', 'brand', 'brandId', 'categoryId', 'departmentId',
+               'subCategoryId', 'barcode', 'sku', 'unit', 'purchasePrice',
+               'costPrice', 'mrp', 'sellingPrice', 'gstPercent', 'marginPercent',
+               'returnable', 'stockRotation', 'stockQuantity', 'reorderLevel',
+               'preferredOrderQty', 'createdBy', 'createdByUid', 'createdByRole',
+               'createdAt'
+             ]) &&
+             (!('name' in itemData) || (itemData.name is string && itemData.name.size() <= 200)) &&
+             (!('email' in itemData) || isValidEmail(itemData.email)) &&
+             (!('roleId' in itemData) || (itemData.roleId is string && itemData.roleId.size() <= 100)) &&
+             (!('roleId' in itemData) || itemData.roleId != 'role_admin') &&
+             (!('storeId' in itemData) || (itemData.storeId is string && itemData.storeId.size() <= 100)) &&
+             (!('permissions' in itemData) || (itemData.permissions is list && itemData.permissions.size() <= 80)) &&
+             (!('description' in itemData) || (itemData.description is string && itemData.description.size() <= 500));
+    }
+
+    function isValidApproval(data, apprId) {
+      return hasRequiredFields(['type', 'status', 'submittedByUid']) &&
+             hasOnlyAllowedFields([
+               'id', 'type', 'title', 'itemData', 'submittedBy', 'submittedByUid', 'submittedRoleId', 'submittedRoleName',
+               'submittedAt', 'status', 'resolvedAt', 'approvedBy', 'approverName',
+               'autoApprovedReason', 'rejectedBy', 'rejecterName', 'rejectionReason'
+             ]) &&
+             (!('id' in data) || data.id == apprId) &&
+             data.type is string &&
+             data.type in ['USER', 'ROLE', 'ROLE_EDIT', 'PRODUCT', 'BRAND', 'CATEGORY', 'SUBCATEGORY'] &&
+             isOptionalString(data, 'title', 250) &&
+             (!('itemData' in data) || isValidApprovalItemData(data.itemData, data.type)) &&
+             ((data.type != 'CATEGORY' && data.type != 'SUBCATEGORY') || (('itemData' in data) && data.itemData is map)) &&
+             isOptionalString(data, 'submittedBy', 100) &&
+             isOptionalString(data, 'submittedRoleId', 100) &&
+             isOptionalString(data, 'submittedRoleName', 100) &&
+             data.submittedByUid is string && data.submittedByUid.size() >= 1 && data.submittedByUid.size() <= 128 &&
+             data.status is string && data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
+             isOptionalString(data, 'rejectionReason', 250);
+    }
+
+    function supplierPhone(data) { let phone=data.get('phone',''); return phone == '' || phone.matches('^[0-9]{10}$') || phone.matches('^[+]91 ?[0-9]{10}$') || (!phone.matches('^[+]91.*') && (phone.matches('^[+][0-9]{7,15}$') || phone.matches('^[+][0-9]{1,3} [0-9]{6,12}$'))); }
+    function supplierGST(data) { let gst=data.get('gstin',''); return gst == '' || gst.matches('^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$'); }
+    function supplierBounds(data) { return data.get('contactPerson','').size() <= 60 && data.get('address','').size() <= 250 && data.get('paymentTerms','').size() <= 60 && supplierPhone(data) && supplierGST(data); }
+    function isValidSupplier(data, supplierId) {
+      return hasRequiredFields(['name', 'status']) &&
+             hasOnlyAllowedFields([
+               'id', 'name', 'contactPerson', 'phone', 'email', 'gstin',
+               'address', 'paymentTerms', 'categories', 'brands', 'productIds', 'status',
+               'createdBy', 'createdByUid', 'createdAt', 'updatedAt'
+             ]) &&
+             (!('id' in data) || data.id == supplierId) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             isOptionalString(data, 'contactPerson', 60) &&
+             supplierPhone(data) &&
+             (!('email' in data) || data.email == '' || isValidEmail(data.email)) &&
+             supplierGST(data) &&
+             isOptionalString(data, 'address', 250) &&
+             isOptionalString(data, 'paymentTerms', 60) &&
+             (!('categories' in data) || (data.categories is list && data.categories.size() <= 50)) &&
+             (!('brands' in data) || (data.brands is list && data.brands.size() <= 50)) &&
+             (!('productIds' in data) || (data.productIds is list && data.productIds.size() <= 2000)) &&
+             data.status is string && data.status in ['ACTIVE', 'INACTIVE'] &&
+             isOptionalString(data, 'createdBy', 100) &&
+             isOptionalString(data, 'createdByUid', 128);
+    }
+
+    // Proposal payload and requester fields are immutable on resolution; checking
+    // them again is redundant and can exhaust the rules expression budget.
+    function isValidApprovalResolution(data) {
+      return data.diff(resource.data).affectedKeys().hasOnly(['status', 'resolvedAt', 'approvedBy', 'approverName', 'rejectedBy', 'rejecterName', 'rejectionReason'])
+        && isOptionalString(data, 'rejectionReason', 250)
+        && isOptionalString(data, 'approverName', 100) && isOptionalString(data, 'rejecterName', 100);
+    }
+
+    function isValidPR(data, prId) {
+      return hasRequiredFields(['prNumber', 'items', 'status']) &&
+             hasOnlyAllowedFields([
+               'id', 'prNumber', 'priority', 'notes', 'items', 'totalQty',
+               'status', 'createdBy', 'createdByUid', 'createdAt',
+               'reviewNote', 'reviewedBy', 'reviewedByUid', 'reviewedAt',
+               'linkedPoId', 'linkedPoNumber', 'poAllocations', 'allocationPoId', 'lineReviews'
+             ]) &&
+             (!('id' in data) || data.id == prId) &&
+             data.prNumber is string && data.prNumber.size() >= 1 && data.prNumber.size() <= 50 &&
+             (!('priority' in data) || (data.priority in ['NORMAL', 'URGENT'])) &&
+             isOptionalString(data, 'notes', 250) &&
+             data.items is list && data.items.size() >= 1 && data.items.size() <= 200 &&
+             (!('lineReviews' in data) || (data.lineReviews is map && data.lineReviews.size() <= 200)) &&
+             data.status is string && data.status in ['PENDING_APPROVAL', 'APPROVED', 'PARTIALLY_APPROVED', 'CHANGES_REQUESTED', 'REJECTED', 'PO_CREATED'] &&
+             isOptionalString(data, 'createdBy', 100) &&
+             isOptionalString(data, 'createdByUid', 128);
+    }
+
+    function isValidPO(data, poId) {
+      return hasRequiredFields(['poNumber', 'supplierId', 'items', 'status']) &&
+             hasOnlyAllowedFields([
+               'id', 'poNumber', 'prId', 'prNumber', 'supplierId', 'supplierName',
+               'supplierGstin', 'paymentTerms', 'expectedDeliveryDate', 'deliveryNotes',
+               'approvedBy', 'approvedByUid', 'approvedAt', 'approvalNote',
+               'items', 'totalQty', 'totalAmount', 'totalReceivedQty', 'status',
+               'createdBy', 'createdByUid', 'createdAt', 'updatedAt',
+               'lastReceivedAt', 'lastInvoiceNumber', 'receivingItems', 'unitCosts'
+             ]) &&
+             (!('id' in data) || data.id == poId) &&
+             data.poNumber is string && data.poNumber.size() >= 1 && data.poNumber.size() <= 50 &&
+             isOptionalNullableString(data, 'prId', 100) &&
+             isOptionalNullableString(data, 'prNumber', 50) &&
+             data.supplierId is string && data.supplierId.size() >= 1 && data.supplierId.size() <= 100 &&
+             data.items is list && data.items.size() >= 1 && data.items.size() <= 200 &&
+             data.unitCosts is map && data.unitCosts.size() == data.items.size()
+             && !data.unitCosts.values().hasAny([0, '0', '', null, false]) &&
+             data.status is string &&
+             data.status in ['DRAFT', 'PENDING_APPROVAL', 'CHANGES_REQUESTED', 'ORDERED', 'PARTIALLY_RECEIVED', 'COMPLETED', 'CANCELLED', 'REJECTED'] &&
+             isOptionalString(data, 'createdBy', 100) &&
+             isOptionalString(data, 'createdByUid', 128);
+    }
+
+    function isValidGRN(data, grnId) {
+      return hasRequiredFields(['grnNumber', 'poId', 'receivedItems', 'status']) &&
+             hasOnlyAllowedFields([
+               'id', 'grnNumber', 'poId', 'poNumber', 'supplierId', 'supplierName',
+               'invoiceNumber', 'invoiceDate', 'receivedItems',
+               'totalAcceptedQty', 'totalDamagedQty', 'notes', 'status', 'batchCredits',
+               'receivedBy', 'receivedByUid', 'createdAt', 'quantityByProduct',
+               'verificationNote', 'verifiedBy', 'verifiedByUid', 'verifiedAt'
+             ]) &&
+             (!('id' in data) || data.id == grnId) &&
+             data.grnNumber is string && data.grnNumber.size() >= 1 && data.grnNumber.size() <= 50 &&
+             data.poId is string && data.poId.size() >= 1 && data.poId.size() <= 100 &&
+             data.receivedItems is list && data.receivedItems.size() >= 1 && data.receivedItems.size() <= 200 &&
+             data.status is string && data.status in ['PENDING_VERIFICATION', 'VERIFIED', 'REJECTED'] &&
+             isOptionalString(data, 'receivedBy', 100) &&
+             isOptionalString(data, 'receivedByUid', 128);
+    }
+
+    function isValidStockMovement(data, movId) {
+      return hasRequiredFields(['productId', 'deltaQuantity', 'balanceAfter', 'type', 'userId']) &&
+             hasOnlyAllowedFields([
+               'id', 'productId', 'productName', 'deltaQuantity', 'balanceAfter',
+               'reason', 'type', 'referenceId', 'poId', 'invoiceNumber',
+               'batchNumber', 'expiryDate', 'costPrice', 'batchAllocations',
+               'userId', 'userName', 'createdAt'
+             ]) &&
+             (!('id' in data) || data.id == movId) &&
+             data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 100 &&
+             isOptionalString(data, 'productName', 200) &&
+             data.deltaQuantity is number && data.deltaQuantity != 0 &&
+             data.deltaQuantity >= -10000000 && data.deltaQuantity <= 10000000 &&
+             data.balanceAfter is number && data.balanceAfter >= 0 && data.balanceAfter <= 10000000 &&
+             data.type is string && data.type in ['ADJUST_ADD', 'ADJUST_DEDUCT', 'PURCHASE_INWARD', 'SALE', 'SALE_RETURN'] &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128;
+    }
+
+    function isValidCounter(data) {
+      return hasRequiredFields(['value']) &&
+             hasOnlyAllowedFields(['value', 'updatedAt']) &&
+             data.value is number && data.value >= 1 && data.value <= 1000000000;
+    }
+
+    // ===============================================================
+    // Collection Rules (Owner Check Short-Circuits First)
+    // ===============================================================
+
+    // ---------- 1. Users Collection ----------
+    function membershipPath(uid) { return /databases/$(database)/documents/store_memberships/$(uid); }
+    function profileDocument(id) { return /databases/$(database)/documents/users/$(id); }
+    function roleNameIdentity(data) { return 'name_' + data.name.lower().replace('[ \t\r\n]+','').replace('%','%25').replace('/','%2f'); }
+    function rolePermissionIdentity(data) { return 'permissions_' + (data.permissions.hasAny(['products_view']) ? '1' : '0') + (data.permissions.hasAny(['products_propose']) ? '1' : '0') + (data.permissions.hasAny(['products_create']) ? '1' : '0') + (data.permissions.hasAny(['products_edit']) ? '1' : '0') + (data.permissions.hasAny(['products_delete']) ? '1' : '0') + (data.permissions.hasAny(['products_approve']) ? '1' : '0') + (data.permissions.hasAny(['products_view_cost']) ? '1' : '0') + (data.permissions.hasAny(['products_price_edit']) ? '1' : '0') + (data.permissions.hasAny(['products_archive']) ? '1' : '0') + (data.permissions.hasAny(['categories_view']) ? '1' : '0') + (data.permissions.hasAny(['categories_propose']) ? '1' : '0') + (data.permissions.hasAny(['categories_create']) ? '1' : '0') + (data.permissions.hasAny(['categories_edit']) ? '1' : '0') + (data.permissions.hasAny(['categories_delete']) ? '1' : '0') + (data.permissions.hasAny(['categories_approve']) ? '1' : '0') + (data.permissions.hasAny(['subcategories_view']) ? '1' : '0') + (data.permissions.hasAny(['subcategories_propose']) ? '1' : '0') + (data.permissions.hasAny(['subcategories_create']) ? '1' : '0') + (data.permissions.hasAny(['subcategories_edit']) ? '1' : '0') + (data.permissions.hasAny(['subcategories_delete']) ? '1' : '0') + (data.permissions.hasAny(['subcategories_approve']) ? '1' : '0') + (data.permissions.hasAny(['brands_view']) ? '1' : '0') + (data.permissions.hasAny(['brands_propose']) ? '1' : '0') + (data.permissions.hasAny(['brands_create']) ? '1' : '0') + (data.permissions.hasAny(['brands_edit']) ? '1' : '0') + (data.permissions.hasAny(['brands_delete']) ? '1' : '0') + (data.permissions.hasAny(['brands_approve']) ? '1' : '0') + (data.permissions.hasAny(['stock_view']) ? '1' : '0') + (data.permissions.hasAny(['stock_ledger_view']) ? '1' : '0') + (data.permissions.hasAny(['stock_adjust']) ? '1' : '0') + (data.permissions.hasAny(['pr_view']) ? '1' : '0') + (data.permissions.hasAny(['pr_create']) ? '1' : '0') + (data.permissions.hasAny(['pr_approve']) ? '1' : '0') + (data.permissions.hasAny(['purchases_view']) ? '1' : '0') + (data.permissions.hasAny(['po_create']) ? '1' : '0') + (data.permissions.hasAny(['po_approve']) ? '1' : '0') + (data.permissions.hasAny(['grn_view']) ? '1' : '0') + (data.permissions.hasAny(['grn_create']) ? '1' : '0') + (data.permissions.hasAny(['grn_verify']) ? '1' : '0') + (data.permissions.hasAny(['suppliers_manage']) ? '1' : '0') + (data.permissions.hasAny(['spot_purchase']) ? '1' : '0') + (data.permissions.hasAny(['pos_billing']) ? '1' : '0') + (data.permissions.hasAny(['pos_discount']) ? '1' : '0') + (data.permissions.hasAny(['pos_price_override']) ? '1' : '0') + (data.permissions.hasAny(['pos_void']) ? '1' : '0') + (data.permissions.hasAny(['sales_returns']) ? '1' : '0') + (data.permissions.hasAny(['sales_view']) ? '1' : '0') + (data.permissions.hasAny(['register_manage']) ? '1' : '0') + (data.permissions.hasAny(['users_manage']) ? '1' : '0') + (data.permissions.hasAny(['approve_staff']) ? '1' : '0') + (data.permissions.hasAny(['roles_manage']) ? '1' : '0') + (data.permissions.hasAny(['approve_roles']) ? '1' : '0') + (data.permissions.hasAny(['reports_view']) ? '1' : '0') + (data.permissions.hasAny(['audit_log_view']) ? '1' : '0') + (data.permissions.hasAny(['pricing_view']) ? '1' : '0') + (data.permissions.hasAny(['selling_price_view']) ? '1' : '0') + (data.permissions.hasAny(['pricing_request']) ? '1' : '0') + (data.permissions.hasAny(['pricing_approve']) ? '1' : '0') + (data.permissions.hasAny(['mrp_view']) ? '1' : '0') + (data.permissions.hasAny(['mrp_record']) ? '1' : '0') + (data.permissions.hasAny(['margin_view']) ? '1' : '0') + (data.permissions.hasAny(['margin_manage']) ? '1' : '0') + (data.permissions.hasAny(['margin_exceptions']) ? '1' : '0') + (data.permissions.hasAny(['catalog_propose']) ? '1' : '0') + (data.permissions.hasAny(['categories_manage']) ? '1' : '0') + (data.permissions.hasAny(['brands_manage']) ? '1' : '0') + (data.permissions.hasAny(['approve_catalog']) ? '1' : '0'); }
+    function membershipMatchesAfter(uid, storeId, profile) {
+      let member = getAfter(membershipPath(uid)).data;
+      return member.storeId == storeId && member.roleId == profile.roleId
+        && member.isActive == profile.isActive && member.status == profile.get('status', 'ACTIVE');
+    }
+    function userStoreExistsAfter(profile) {
+      return profile.storeId is string && existsAfter(storeDocumentPath(profile.storeId))
+        && getAfter(storeDocumentPath(profile.storeId)).data.status == 'ACTIVE';
+    }
+
+    // Account profiles stay at the database root, but every store profile is bound to one store.
+    match /users/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid
+        || (isActiveStaff() && isOwner() && !exists(profileDocument(uid)))
+        || (isActiveStaff() && !exists(profileDocument(uid)) && hasAnyPerm(['users_manage', 'approve_staff']))
+        || (isActiveStaff() && resource.data.get('storeId', '') == myStoreId()
+          && (isOwner() || hasAnyPerm(['users_manage', 'approve_staff'])));
+      allow list: if isActiveStaff() && resource.data.get('storeId', '') == myStoreId()
+        && (isOwner() || hasAnyPerm(['users_manage', 'approve_staff']));
+
+      allow create: if isSuperAdmin() && isValidUser(request.resource.data, uid, false)
+        && request.resource.data.roleId == 'role_admin'
+        && userStoreExistsAfter(request.resource.data)
+        && membershipMatchesAfter(uid, request.resource.data.storeId, request.resource.data);
+      allow create: if storeAccess(myStoreId()) && isOwner()
+        && newUserSeatAssigned(request.resource.data.roleId)
+        && isValidUser(request.resource.data, uid, false)
+        && request.resource.data.get('name','').size() > 0;
+      allow create: if storeAccess(myStoreId()) && can('users_manage')
+        && newUserSeatAssigned(request.resource.data.roleId)
+        && isValidUser(request.resource.data, uid, false)
+        && request.resource.data.roleId != 'role_admin'
+        && request.resource.data.isActive == false
+        && request.resource.data.get('status','') == 'PENDING_APPROVAL'
+        && request.resource.data.get('createdByUid','') == request.auth.uid
+        && rolePermissionsSubset(roleData(request.resource.data.roleId), myRole());
+
+      allow update: if storeAccess(myStoreId()) && can('approve_staff')
+        && resource.data.storeId == myStoreId()
+        && request.resource.data.storeId == resource.data.storeId
+        && resource.data.get('status', '') == 'PENDING_APPROVAL'
+        && resource.data.get('isActive', false) == false
+        && request.resource.data.isActive == true
+        && request.resource.data.status == 'ACTIVE'
+        && request.resource.data.roleId == resource.data.roleId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isActive', 'status', 'updatedAt'])
+        && existsAfter(membershipPath(uid))
+        && getAfter(membershipPath(uid)).data.storeId == myStoreId()
+        && getAfter(membershipPath(uid)).data.roleId == resource.data.roleId;
+
+      allow update: if isActiveStaff() && staffUsage(uid)
+        && resource.data.get('storeId', '') == myStoreId()
+        && request.resource.data.get('storeId', '') == myStoreId()
+        && areImmutableFieldsUnchanged(['storeId', 'accountType', 'createdAt', 'createdByUid', 'id', 'uid', 'createdBy', 'isActive ', 'createdAt '])
+        && membershipMatchesAfter(uid, myStoreId(), request.resource.data)
+        && isValidUser(request.resource.data, uid, true)
+        && (
+          (isOwner() && request.resource.data.get('name','').size() > 0)
+          || (
+            can('approve_staff') && resource.data.roleId != 'role_admin'
+            && request.resource.data.roleId == resource.data.roleId
+            && resource.data.get('status','') == 'PENDING_APPROVAL'
+            && resource.data.get('isActive', false) == false
+            && request.resource.data.isActive == true
+            && request.resource.data.get('status','') == 'ACTIVE'
+            && resource.data.get('createdByUid','') != request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isActive', 'status', 'updatedAt'])
+            || can('users_manage') && resource.data.roleId != 'role_admin'
+              && request.resource.data.roleId != 'role_admin'
+              && resource.data.get('status','') != 'PENDING_APPROVAL'
+              && (request.auth.uid != uid || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['roleId', 'isActive', 'status']))
+              && (request.resource.data.roleId == resource.data.roleId
+                || (roleExists(request.resource.data.roleId) && hasRole()
+                  && rolePermissionsSubset(roleData(request.resource.data.roleId), myRole())))
+          )
+        );
+
+      allow delete: if isActiveStaff() && deletedUserSeatReleased(resource.data.roleId)
+        && resource.data.get('storeId', '') == myStoreId()
+        && !existsAfter(membershipPath(uid))
+        && (isOwner() || (resource.data.roleId != 'role_admin' && uid != request.auth.uid
+          && (can('users_manage') || (can('approve_staff')
+            && resource.data.get('status','') == 'PENDING_APPROVAL'
+            && resource.data.get('createdByUid','') != request.auth.uid))));
+    }
+
+    // Store directory and member counts contain no inventory, sales, or staff contact data.
+    match /stores/{storeId} {
+      allow get: if isSuperAdmin() || (signedIn() && myStoreId() == storeId && isProfileActive(myProfile()));
+      allow list: if isSuperAdmin();
+      allow create: if isSuperAdmin()
+        && request.resource.data.keys().hasOnly(['name','status','initialMinimumMargin','createdAt','createdByUid'])
+        && request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 100
+        && request.resource.data.status == 'ACTIVE'
+        && request.resource.data.initialMinimumMargin is number && request.resource.data.initialMinimumMargin >= 0 && request.resource.data.initialMinimumMargin < 100
+        && request.resource.data.createdByUid == request.auth.uid;
+      allow update: if isSuperAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','status','updatedAt'])
+        && request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 100
+        && request.resource.data.status in ['ACTIVE','PAUSED'];
+      allow delete: if false;
+    }
+
+    // Private CRM metadata for the platform operator. Store members cannot read
+    // primary contact details or internal onboarding notes.
+    match /store_accounts/{storeId} {
+      allow get, list: if isSuperAdmin();
+      allow create: if isSuperAdmin()
+        && request.resource.data.keys().hasOnly(['contactName','contactEmail','contactPhone','businessType','onboardingStatus','notes','createdAt','updatedAt'])
+        && request.resource.data.keys().hasAll(['contactName','contactEmail','contactPhone','businessType','onboardingStatus','notes','createdAt','updatedAt'])
+        && existsAfter(storeDocumentPath(storeId))
+        && request.resource.data.contactName is string && request.resource.data.contactName.size() >= 1 && request.resource.data.contactName.size() <= 60
+        && isValidEmail(request.resource.data.contactEmail)
+        && request.resource.data.contactPhone is string && request.resource.data.contactPhone.size() <= 30
+        && request.resource.data.businessType is string && request.resource.data.businessType.size() <= 60
+        && request.resource.data.onboardingStatus == 'IN_PROGRESS'
+        && request.resource.data.notes is string && request.resource.data.notes.size() <= 500
+        && request.resource.data.createdAt is string && request.resource.data.updatedAt is string;
+      allow update: if isSuperAdmin()
+        && request.resource.data.keys().hasOnly(['contactName','contactEmail','contactPhone','businessType','onboardingStatus','notes','createdAt','updatedAt'])
+        && request.resource.data.keys().hasAll(['contactName','contactEmail','contactPhone','businessType','onboardingStatus','notes','createdAt','updatedAt'])
+        && request.resource.data.contactName is string && request.resource.data.contactName.size() >= 1 && request.resource.data.contactName.size() <= 60
+        && isValidEmail(request.resource.data.contactEmail)
+        && request.resource.data.contactPhone is string && request.resource.data.contactPhone.size() <= 30
+        && request.resource.data.businessType is string && request.resource.data.businessType.size() <= 60
+        && request.resource.data.onboardingStatus in ['IN_PROGRESS','ONBOARDED']
+        && request.resource.data.notes is string && request.resource.data.notes.size() <= 500
+        && areImmutableFieldsUnchanged(['createdAt']);
+      allow delete: if false;
+    }
+
+    match /store_memberships/{uid} {
+      allow get: if isSuperAdmin() || (signedIn() && request.auth.uid == uid);
+      allow list: if isSuperAdmin();
+      allow create: if (isSuperAdmin()
+        && userStoreExistsAfter(getAfter(profileDocument(uid)).data)
+        && membershipMatchesAfter(uid, request.resource.data.storeId, getAfter(profileDocument(uid)).data))
+        || (isActiveStaff() && myStoreId() == request.resource.data.storeId
+          && (isOwner() || can('users_manage') || can('approve_staff'))
+          && membershipMatchesAfter(uid, request.resource.data.storeId, getAfter(profileDocument(uid)).data));
+      allow update: if (isSuperAdmin() || (isActiveStaff() && myStoreId() == resource.data.storeId
+          && (isOwner() || can('users_manage') || can('approve_staff'))))
+        && membershipMatchesAfter(uid, resource.data.storeId, getAfter(profileDocument(uid)).data)
+        && request.resource.data.storeId == resource.data.storeId;
+      allow delete: if isSuperAdmin() || (isActiveStaff()
+        && resource.data.storeId == myStoreId()
+        && (isOwner() || can('users_manage') || (can('approve_staff')
+          && get(profileDocument(uid)).data.get('status','') == 'PENDING_APPROVAL'))
+        && !existsAfter(profileDocument(uid)));
+    }
+
+    function storeRoleDocument(storeId, roleId) { return /databases/$(database)/documents/stores/$(storeId)/roles/$(roleId); }
+    function validStoreAdminBootstrap(storeId, roleId, data) {
+      return isSuperAdmin() && roleId == 'role_admin' && isValidRole(data, roleId)
+        && data.get('id', roleId) == roleId && data.get('name', '') == 'Store Admin'
+        && data.get('isSystem', false) == true
+        && existsAfter(storeDocumentPath(storeId))
+        && getAfter(storeDocumentPath(storeId)).data.status == 'ACTIVE';
+    }
+    function validStoreBootstrapClaim(storeId, key, data) {
+      let role = getAfter(storeRoleDocument(storeId, data.roleId)).data;
+      return isSuperAdmin() && data.roleId == 'role_admin'
+        && (key == roleNameIdentity(role) || key == rolePermissionIdentity(role));
+    }
+    function validStoreBootstrapUsage(storeId, id, data) {
+      let member = getAfter(membershipPath(data.lastUserId)).data;
+      return isSuperAdmin() && id == 'role_admin' && data.count == 1
+        && getAfter(storeRoleDocument(storeId, id)).data.id == id
+        && member.storeId == storeId && member.roleId == id && member.isActive == true;
+    }
+
+    function roleClaimPath(key) { return /databases/$(database)/documents/stores/$(myStoreId())/role_keys/$(key); }
+    function roleClaims(id,data) { return getAfter(roleClaimPath(roleNameIdentity(data))).data.roleId == id; }
+    function usagePath(id) { return /databases/$(database)/documents/stores/$(myStoreId())/role_usage/$(id); }
+    function usageCount(id) { return exists(usagePath(id)) ? get(usagePath(id)).data.count : 0; }
+    function usageProfileChanged(roleId, userId, count, oldCount) {
+      let beforeExists = exists(profileDocument(userId));
+      let afterExists = existsAfter(profileDocument(userId));
+      let beforeRole = beforeExists ? get(profileDocument(userId)).data.get('roleId', '') : '';
+      let afterRole = afterExists ? getAfter(profileDocument(userId)).data.get('roleId', '') : '';
+      return (beforeRole != roleId && afterRole == roleId && count == oldCount + 1)
+        || (beforeRole == roleId && afterRole != roleId && count == oldCount - 1);
+    }
+    function staffUsage(uid) {
+      let beforeRole = resource.data.get('roleId', '');
+      let afterRole = request.resource.data.get('roleId', '');
+      return beforeRole == afterRole
+        || (existsAfter(usagePath(beforeRole)) && existsAfter(usagePath(afterRole))
+          && getAfter(usagePath(beforeRole)).data.count == usageCount(beforeRole) - 1
+          && getAfter(usagePath(afterRole)).data.count == usageCount(afterRole) + 1);
+    }
+    function newUserSeatAssigned(roleId) {
+      return existsAfter(usagePath(roleId)) && getAfter(usagePath(roleId)).data.count == usageCount(roleId) + 1;
+    }
+    function deletedUserSeatReleased(roleId) {
+      return existsAfter(usagePath(roleId)) && getAfter(usagePath(roleId)).data.count == usageCount(roleId) - 1;
+    }
+    match /stores/{storeId}/role_keys/{key} {
+      allow read: if storeAccess(storeId) && (isActiveStaff());
+      allow create, update: if (storeAccess(storeId) && (isOwner() || can('approve_roles'))
+        && key == roleNameIdentity(getAfter(rolePath(request.resource.data.roleId)).data)
+        && (!exists(roleClaimPath(key)) || resource.data.roleId == request.resource.data.roleId || !existsAfter(rolePath(resource.data.roleId)) || key != roleNameIdentity(getAfter(rolePath(resource.data.roleId)).data)))
+        || (!exists(/databases/$(database)/documents/stores/$(storeId)/role_keys/$(key)) && validStoreBootstrapClaim(storeId, key, request.resource.data));
+      allow delete: if storeAccess(storeId) && (false);
+    }
+    match /stores/{storeId}/role_usage/{id} {
+      allow read: if storeAccess(storeId) && (isActiveStaff());
+      allow create: if (storeAccess(storeId) && request.resource.data.count == 0 && !exists(rolePath(id)) && existsAfter(rolePath(id)) && (isOwner() || can('approve_roles')))
+        || validStoreBootstrapUsage(storeId, id, request.resource.data);
+      allow create, update: if storeAccess(storeId) && (isOwner() || can('users_manage') || can('approve_staff'))
+        && request.resource.data.count >= 0
+        && usageProfileChanged(id, request.resource.data.lastUserId, request.resource.data.count, usageCount(id));
+    }
+
+    // ---------- 2. Roles Collection ----------
+    match /stores/{storeId}/roles/{roleId} {
+      allow read: if storeAccess(storeId) && (isOwner()
+                  || (isActiveStaff() && (
+                        (('roleId' in myProfile()) && roleId == myProfile().roleId)
+                        || hasAnyPerm(['roles_manage', 'users_manage', 'approve_roles', 'approve_staff'])
+                      )));
+
+      allow create: if (storeAccess(storeId) && roleClaims(roleId,request.resource.data) && ((isOwner() && request.resource.data.get('name','').size() > 0 && request.resource.data.name.size() <= 40 && request.resource.data.get('description','').size() <= 200 && isValidRole(request.resource.data,roleId) && (roleId == 'role_admin' || request.resource.data.permissions.size() > 0))
+                    || (
+                      isValidRole(request.resource.data, roleId)
+                      && (!('isSystem' in request.resource.data) || request.resource.data.isSystem == false)
+                      && can('approve_roles') && roleId != 'role_admin'
+                      && !request.resource.data.permissions.hasAny(criticalPermissions())
+                      && !request.resource.data.permissions.hasAny(legacyCriticalAliases())
+                      && ('approvalId' in request.resource.data)
+                      && isValidNonOwnerRoleApproval(request.resource.data.approvalId, roleId, request.resource.data, 'ROLE')
+                    ))) || validStoreAdminBootstrap(storeId, roleId, request.resource.data);
+
+      allow update: if storeAccess(storeId) && ((!request.resource.data.diff(resource.data).affectedKeys().hasAny(['name','permissions']) || roleClaims(roleId,request.resource.data)) && ((isOwner() && request.resource.data.get('name','').size() > 0 && request.resource.data.name.size() <= 40 && request.resource.data.get('description','').size() <= 200 && isValidRole(request.resource.data,roleId) && (roleId == 'role_admin' || request.resource.data.permissions.size() > 0))
+                    || (
+                      roleId != 'role_admin'
+                      && (!('isSystem' in resource.data) || resource.data.isSystem != true)
+                      && isValidRole(request.resource.data, roleId)
+                      && areImmutableFieldsUnchanged(['id', 'isSystem', 'createdAt'])
+                      && can('approve_roles')
+                      && (!('roleId' in myProfile()) || roleId != myProfile().roleId)
+                      && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'description', 'permissions', 'approvalId', 'updatedAt'])
+                      && !request.resource.data.permissions.hasAny(criticalPermissions())
+                      && !request.resource.data.permissions.hasAny(legacyCriticalAliases())
+                      && ('approvalId' in request.resource.data)
+                      && isValidNonOwnerRoleApproval(request.resource.data.approvalId, roleId, request.resource.data, 'ROLE_EDIT')
+                    )));
+
+      allow delete: if storeAccess(storeId) && (exists(usagePath(roleId)) && get(usagePath(roleId)).data.count == 0 && (isOwner()
+                    || (
+                      can('roles_manage')
+                      && (!('isSystem' in resource.data) || resource.data.isSystem != true)
+                      && roleId != 'role_admin'
+                      && (!('roleId' in myProfile()) || roleId != myProfile().roleId)
+                    )));
+    }
+
+    // Identity reservations are checked for all writers, including the owner.
+    // Escaping is injective; names containing a slash or '%' cannot collide.
+    function uniquePart(value) {
+      return value.replace('[ \\t\\r\\n]+', ' ').trim().lower().replace('%', '%25').replace('/', '%2f').replace('[|]', '%7c');
+    }
+    function identityKey(collectionName, field, data) {
+      return collectionName == 'categories'
+        ? 'category|' + uniquePart(data.get('parentId', null) == null ? '' : data.parentId) + '|' + uniquePart(data.name)
+        : collectionName + '|' + field + '|' + uniquePart(data.get(field, ''));
+    }
+    function integrityReady() {
+      return get(/databases/$(database)/documents/stores/$(myStoreId())/catalog_integrity/default).data.version == 1;
+    }
+    function reservedKey(key, collectionName, entityId) {
+      let claim = getAfter(/databases/$(database)/documents/stores/$(myStoreId())/unique_keys/$(key)).data;
+      return claim.collectionName == collectionName && claim.entityId == entityId
+        && (!('identityValue' in claim) || claim.identityValue == request.resource.data.get(claim.field, ''))
+        && (collectionName != 'categories' || !('parentId' in claim)
+          || claim.parentId == request.resource.data.get('parentId', null));
+    }
+    function secondaryIdentities(collectionName, entityId, data) {
+      return (collectionName != 'products' || data.get('sku', '') == '' || reservedKey(identityKey(collectionName, 'sku', data), collectionName, entityId))
+        && (collectionName != 'products' || data.get('barcode', '') == '' || reservedKey(identityKey(collectionName, 'barcode', data), collectionName, entityId))
+        && (collectionName != 'suppliers' || data.get('gstin', '') == '' || reservedKey(identityKey(collectionName, 'gstin', data), collectionName, entityId));
+    }
+    function uniqueIdentity(collectionName, entityId, data) {
+      return integrityReady() && uniquePart(data.name) != ''
+        && reservedKey(identityKey(collectionName, 'name', data), collectionName, entityId)
+        && secondaryIdentities(collectionName, entityId, data);
+    }
+    function reservedProductProposal(entityId, data, claim) {
+      let ticket = get(approvalPath(claim.approvalId == '' ? '_' : claim.approvalId)).data;
+      return claim.approvalId != '' && ticket.status == 'PENDING' && ticket.type == 'PRODUCT'
+        && ticket.itemData.id == entityId && ticket.itemData.name == data.name
+        && ticket.itemData.get('sku', '') == data.get('sku', '') && ticket.itemData.get('barcode', '') == data.get('barcode', '');
+    }
+    function uniqueProductIdentity(entityId, data) {
+      let nameClaim = getAfter(/databases/$(database)/documents/stores/$(myStoreId())/unique_keys/$(identityKey('products', 'name', data))).data;
+      return nameClaim.collectionName == 'products' && nameClaim.entityId == entityId
+        && (data.get('sku', '') == '' || getAfter(/databases/$(database)/documents/stores/$(myStoreId())/unique_keys/$(identityKey('products', 'sku', data))).data.entityId == entityId)
+        && (data.get('barcode', '') == '' || getAfter(/databases/$(database)/documents/stores/$(myStoreId())/unique_keys/$(identityKey('products', 'barcode', data))).data.entityId == entityId);
+    }
+    function catalogProposalIdentity(ticket, ticketId) {
+      let name = catalogCollection(ticket.type);
+      let data = ticket.itemData;
+      let target = /databases/$(database)/documents/stores/$(myStoreId())/$(name)/$(data.id);
+      // Do not read the uniqueness claim from the approval rule. The claim's
+      // rule validates its after-state against this approval, so doing both
+      // creates a recursive getAfter() chain that exceeds Firestore's
+      // expression budget. Category/brand proposals have a pending target;
+      // product proposals reserve their identities and are validated when the
+      // product is actually created during approval.
+      return (ticket.type == 'PRODUCT' && data.id is string && data.id.size() > 0 && !exists(target))
+          || (ticket.type != 'PRODUCT' && getAfter(target).data.status == 'PENDING_APPROVAL'
+            && getAfter(target).data.createdByUid == ticket.submittedByUid
+            && getAfter(target).data.name == data.name
+            && getAfter(target).data.get('parentId', null) == data.get('parentId', null));
+    }
+    function catalogType(type) { return type in ['PRODUCT', 'BRAND', 'CATEGORY', 'SUBCATEGORY']; }
+    function catalogCollection(type) { return type == 'PRODUCT' ? 'products' : type == 'BRAND' ? 'brands' : 'categories'; }
+    function canReadCatalogSummary(type) {
+      return isOwner()
+        || (type == 'PRODUCT' && hasAnyPerm(['products_propose', 'products_create', 'products_edit', 'products_approve', 'catalog_propose', 'approve_catalog']))
+        || (type == 'BRAND' && hasAnyPerm(['brands_propose', 'brands_create', 'brands_edit', 'brands_approve', 'brands_manage', 'catalog_propose', 'approve_catalog']))
+        || (type == 'CATEGORY' && hasAnyPerm(['categories_propose', 'categories_create', 'categories_edit', 'categories_approve', 'categories_manage', 'catalog_propose', 'approve_catalog']))
+        || (type == 'SUBCATEGORY' && hasAnyPerm(['subcategories_propose', 'subcategories_create', 'subcategories_edit', 'subcategories_approve', 'categories_manage', 'catalog_propose', 'approve_catalog']));
+    }
+    function summaryMatches(data, ticket, id) {
+      let item = ticket.itemData;
+      let brief = data.itemData;
+      return catalogType(ticket.type) && data.keys().hasOnly(['id', 'type', 'title', 'itemData', 'submittedBy', 'submittedByUid', 'submittedRoleId', 'submittedRoleName', 'submittedAt', 'status'])
+        && data.id == id && data.type == ticket.type && data.status == ticket.status
+        && data.title == ticket.get('title', item.get('name', ''))
+        && data.submittedByUid == ticket.submittedByUid
+        && brief.keys().hasOnly(['id', 'name', 'parentId', 'sku', 'barcode', 'categoryId', 'departmentId', 'subCategoryId', 'brand', 'brandId'])
+        && brief.id == item.id && brief.name == item.name
+        && brief.get('parentId', null) == item.get('parentId', null);
+    }
+    function mirroredSummary(ticket, id) {
+      // The summary's own write rule validates every public field. Here only the
+      // paired state is needed, avoiding repeating that validation in the batch.
+      return !catalogType(ticket.type) || getAfter(/databases/$(database)/documents/stores/$(myStoreId())/catalog_requests/$(id)).data.status == ticket.status;
+    }
+    function claimActive(claim, key) {
+      let entityPath = /databases/$(database)/documents/stores/$(myStoreId())/$(claim.collectionName)/$(claim.entityId);
+      let ticketPath = /databases/$(database)/documents/stores/$(myStoreId())/approvals/$(claim.approvalId == '' ? '_' : claim.approvalId);
+      return (exists(entityPath) && key == identityKey(claim.collectionName, claim.field, get(entityPath).data))
+        || (claim.approvalId != '' && exists(ticketPath)
+          && get(ticketPath).data.status == 'PENDING' && key == identityKey(claim.collectionName, claim.field, get(ticketPath).data.itemData));
+    }
+    function validClaim(claim, key) {
+      return claim.collectionName in ['categories', 'brands', 'products', 'suppliers']
+        && claim.entityId is string && claim.entityId.size() > 0 && !claim.entityId.matches('.*[/].*')
+        && claim.identityValue is string && claim.identityValue.size() > 0
+        && ((claim.collectionName == 'categories' && claim.field == 'name'
+            && claim.parentIdentity is string
+            && (claim.parentId == null || claim.parentIdentity == claim.parentId)
+            && key == 'category|' + uniquePart(claim.parentIdentity) + '|' + uniquePart(claim.identityValue))
+          || (claim.collectionName != 'categories'
+            && ((claim.collectionName == 'products' && claim.field in ['name', 'sku', 'barcode'])
+              || (claim.collectionName == 'suppliers' && claim.field in ['name', 'gstin'])
+              || (claim.collectionName == 'brands' && claim.field == 'name'))
+            && key == claim.collectionName + '|' + claim.field + '|' + uniquePart(claim.identityValue)));
+    }
+    function sameReservation(old, next) {
+      return old.entityId == next.entityId && old.collectionName == next.collectionName
+        && (old.approvalId == next.approvalId || old.approvalId == '' || get(approvalPath(old.approvalId)).data.status != 'PENDING');
+    }
+    match /stores/{storeId}/catalog_integrity/default {
+      allow read: if storeAccess(storeId);
+      allow write: if storeAccess(storeId) && isOwner();
+    }
+    match /stores/{storeId}/unique_keys/{key} {
+      // Contains only document pointers, never prices or supplier contact details.
+      allow get: if storeAccess(storeId) && (isActiveStaff());
+      allow list: if storeAccess(storeId) && (isOwner());
+      allow create: if storeAccess(storeId) && (integrityReady() || isOwner()) && validClaim(request.resource.data, key);
+      allow update: if storeAccess(storeId) && validClaim(request.resource.data, key)
+        && request.resource.data.entityId == resource.data.entityId
+        && request.resource.data.collectionName == resource.data.collectionName
+        && request.resource.data.field == resource.data.field
+        && (request.resource.data.approvalId == resource.data.approvalId
+          || request.resource.data.approvalId == ''
+          || get(approvalPath(resource.data.approvalId)).data.status != 'PENDING');
+      allow delete: if storeAccess(storeId) && (isOwner() && !claimActive(resource.data, key));
+    }
+    match /stores/{storeId}/catalog_requests/{id} {
+      allow read: if storeAccess(storeId) && (canReadCatalogSummary(resource.data.type));
+      allow create: if storeAccess(storeId) && (isActiveStaff()
+        && canReadCatalogSummary(request.resource.data.type)
+        && summaryMatches(request.resource.data, getAfter(approvalPath(id)).data, id));
+      allow update: if storeAccess(storeId) && (canReadCatalogSummary(resource.data.type)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        && request.resource.data.status == getAfter(approvalPath(id)).data.status);
+      allow delete: if storeAccess(storeId) && (isOwner() && !existsAfter(approvalPath(id)));
+    }
+
+    function canCreateCategory(data, categoryId) {
+      let perms = myRole().get('permissions', []);
+      return isValidCategory(data, categoryId)
+        && (!('createdByUid' in data) || data.createdByUid == request.auth.uid)
+        && ((isRootCategory(data)
+              && perms.hasAny(['categories_create', 'categories_propose', 'categories_manage', 'catalog_propose'])
+              && (data.status == 'PENDING_APPROVAL' || perms.hasAny(['categories_create', 'categories_manage'])))
+            || (isSubCategory(data)
+              && perms.hasAny(['subcategories_create', 'subcategories_propose', 'categories_manage', 'catalog_propose'])
+              && (data.status == 'PENDING_APPROVAL' || perms.hasAny(['subcategories_create', 'categories_manage']))));
+    }
+    function canUpdateCategory(oldData, newData, categoryId) {
+      let perms = myRole().get('permissions', []);
+      let rootCategory = isRootCategory(oldData) && isRootCategory(newData);
+      let subCategory = isSubCategory(oldData) && isSubCategory(newData);
+      return isValidCategory(newData, categoryId)
+        && areImmutableFieldsUnchanged(['id', 'createdBy', 'createdByUid', 'createdByRole', 'createdAt'])
+        && ((rootCategory && perms.hasAny(['categories_edit', 'categories_approve', 'categories_manage', 'approve_catalog'])
+              && (areImmutableFieldsUnchanged(['name', 'parentId']) || perms.hasAny(['categories_edit', 'categories_manage']))
+              && (newData.status == oldData.status
+                || oldData.status == 'PENDING_APPROVAL' && newData.status == 'ACTIVE'
+                  && perms.hasAny(['categories_approve', 'approve_catalog'])))
+            || (subCategory && perms.hasAny(['subcategories_edit', 'subcategories_approve', 'categories_manage', 'approve_catalog'])
+              && (areImmutableFieldsUnchanged(['name', 'parentId']) || perms.hasAny(['subcategories_edit', 'categories_manage']))
+              && (newData.status == oldData.status
+                || oldData.status == 'PENDING_APPROVAL' && newData.status == 'ACTIVE'
+                  && perms.hasAny(['subcategories_approve', 'approve_catalog']))));
+    }
+
+    // ---------- 3. Catalog Collections ----------
+    match /stores/{storeId}/categories/{id} {
+      allow read: if storeAccess(storeId) && (isOwner()
+                  || hasAnyPerm([
+                    'stock_view', 'stock_adjust', 'grn_create', 'grn_view', 'pr_view', 'po_create', 'po_approve', 'pos_billing',
+                    'suppliers_manage',
+                    'products_view', 'products_create', 'products_propose', 'products_approve',
+                    'categories_view', 'subcategories_view',
+                    'categories_propose', 'subcategories_propose',
+                    'categories_create', 'subcategories_create',
+                    'categories_edit', 'subcategories_edit',
+                    'categories_delete', 'subcategories_delete',
+                    'categories_approve', 'subcategories_approve',
+                    'catalog_propose', 'categories_manage', 'approve_catalog'
+                  ]));
+
+      allow create: if storeAccess(storeId)
+        && ((isOwner() && request.resource.data.get('name','').size() > 0 && request.resource.data.name.size() <= 50)
+          || canCreateCategory(request.resource.data, id))
+        && (request.resource.data.status != 'ACTIVE' || activeCategoryParent(request.resource.data))
+        && uniqueIdentity('categories', id, request.resource.data);
+
+      allow update: if storeAccess(storeId)
+        && ((isOwner() && request.resource.data.get('name','').size() > 0 && request.resource.data.name.size() <= 50)
+          || canUpdateCategory(resource.data, request.resource.data, id))
+        && (request.resource.data.status != 'ACTIVE' || activeCategoryParent(request.resource.data))
+        && ((!request.resource.data.diff(resource.data).affectedKeys().hasAny(['name', 'parentId'])
+              && !(resource.data.status == 'PENDING_APPROVAL' && request.resource.data.status == 'ACTIVE'))
+            || uniqueIdentity('categories', id, request.resource.data));
+
+      allow delete: if storeAccess(storeId) && (isOwner()
+                    || (
+                      isRootCategory(resource.data) && (
+                        hasAnyPerm(['categories_delete', 'categories_manage'])
+                        || (hasAnyPerm(['categories_approve', 'approve_catalog']) && ('status' in resource.data) && resource.data.status == 'PENDING_APPROVAL')
+                      )
+                    ) || (
+                      isSubCategory(resource.data) && (
+                        hasAnyPerm(['subcategories_delete', 'categories_manage'])
+                        || (hasAnyPerm(['subcategories_approve', 'approve_catalog']) && ('status' in resource.data) && resource.data.status == 'PENDING_APPROVAL')
+                      )
+                    ));
+    }
+
+    match /stores/{storeId}/brands/{id} {
+      allow read: if storeAccess(storeId) && (isOwner()
+                  || hasAnyPerm([
+                    'stock_view', 'stock_adjust', 'grn_create', 'grn_view', 'pr_view', 'po_create', 'po_approve', 'pos_billing',
+                    'suppliers_manage',
+                    'products_view', 'products_create', 'products_propose', 'products_approve',
+                    'brands_view', 'brands_propose',
+                    'brands_create', 'brands_edit',
+                    'brands_delete', 'brands_approve',
+                    'brands_manage', 'catalog_propose', 'approve_catalog'
+                  ]));
+
+      allow create: if storeAccess(storeId) && (uniqueIdentity('brands', id, request.resource.data) && ((isOwner() && request.resource.data.get('name','').size() > 0 && request.resource.data.name.size() <= 50)
+                    || (
+                      isValidBrand(request.resource.data, id)
+                      && (!('createdByUid' in request.resource.data) || request.resource.data.createdByUid == request.auth.uid)
+                      && hasAnyPerm(['brands_create', 'brands_propose', 'brands_manage', 'catalog_propose'])
+                      && (request.resource.data.status == 'PENDING_APPROVAL' || hasAnyPerm(['brands_create', 'brands_manage']))
+                    )));
+
+      allow update: if storeAccess(storeId) && (((!request.resource.data.diff(resource.data).affectedKeys().hasAny(['name']) && !(resource.data.status == 'PENDING_APPROVAL' && request.resource.data.status == 'ACTIVE')) || uniqueIdentity('brands', id, request.resource.data)) && ((isOwner() && request.resource.data.get('name','').size() > 0 && request.resource.data.name.size() <= 50)
+                    || (
+                      isValidBrand(request.resource.data, id)
+                      && areImmutableFieldsUnchanged(['id', 'createdBy', 'createdByUid', 'createdByRole', 'createdAt'])
+                      && hasAnyPerm(['brands_edit', 'brands_approve', 'brands_manage', 'approve_catalog'])
+                      && (areImmutableFieldsUnchanged(['name', 'origin']) || hasAnyPerm(['brands_edit', 'brands_manage']))
+                      && (
+                        (('status' in resource.data) && request.resource.data.status == resource.data.status)
+                        || (('status' in resource.data) && resource.data.status == 'PENDING_APPROVAL' && request.resource.data.status == 'ACTIVE' && hasAnyPerm(['brands_approve', 'approve_catalog']))
+                      )
+                    )));
+
+      allow delete: if storeAccess(storeId) && (isOwner()
+                    || hasAnyPerm(['brands_delete', 'brands_manage'])
+                    || (hasAnyPerm(['brands_approve', 'approve_catalog']) && ('status' in resource.data) && resource.data.status == 'PENDING_APPROVAL'));
+    }
+
+    match /stores/{storeId}/products/{id} {
+      allow read: if storeAccess(storeId) && (isOwner()
+                  || ((can('selling_price_view') || resource.data.sellingPrice == 0) && (can('mrp_view') || resource.data.mrp == 0) && hasAnyPerm([
+                    'stock_ledger_view',
+                    'suppliers_manage',
+                    'products_view', 'products_propose', 'products_create',
+                    'products_edit', 'products_price_edit', 'products_archive',
+                    'products_delete', 'products_approve',
+                    'brands_edit',
+                    'categories_delete', 'subcategories_delete', 'brands_delete',
+                    'stock_view', 'stock_adjust',
+                    'pr_create', 'po_create', 'grn_create', 'grn_verify',
+                    'spot_purchase', 'pos_billing',
+                    'catalog_propose', 'categories_manage', 'brands_manage', 'approve_catalog'
+                  ])));
+
+      allow create: if storeAccess(storeId)
+        && (isOwner() || canCreateProduct(id))
+        && request.resource.data.get('sellingPrice', 0) == 0
+        && request.resource.data.get('mrp', 0) == 0
+        && hasProductSKU(request.resource.data)
+        && activeCategory(request.resource.data.get('categoryId', ''))
+        && (request.resource.data.get('brand', 'Store Brand') == 'Store Brand'
+          || activeBrand(request.resource.data.get('brandId', ''), request.resource.data.get('brand', '')))
+        && uniqueProductIdentity(id, request.resource.data)
+        && (!isOwner() || (request.resource.data.get('name','').size() > 0 && request.resource.data.name.size() <= 100
+          && request.resource.data.get('sku','').size() <= 40 && request.resource.data.get('barcode','').size() <= 40
+          && request.resource.data.get('stockQuantity',0) >= 0 && request.resource.data.get('stockQuantity',0) <= 100000
+          && request.resource.data.get('reorderLevel',0) >= 0 && request.resource.data.get('reorderLevel',0) <= 10000));
+
+      // Separate permission paths keep each CEL expression under Firestore's
+      // per-expression limit while applying the same validation to every path.
+      // Put the small, common procurement projection first. Separate allow
+      // statements made Firestore re-evaluate the large product rule set for
+      // each atomic PO write and could exhaust the rules expression budget.
+      allow update: if storeAccess(storeId) && (
+        canUpdateIncoming()
+        || canApplyStockOperation(id)
+        || stockAdjustmentValid(id)
+        || (isOwner() && productUpdateValid(id) && ownerProductBounds() && productReferencesValid())
+        || (can('products_edit')
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'brand', 'brandId', 'categoryId', 'departmentId', 'subCategoryId', 'barcode', 'sku', 'unit', 'gstPercent', 'returnable', 'stockRotation', 'reorderLevel', 'preferredOrderQty', 'updatedAt'])
+          && request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 100
+          && request.resource.data.sku is string && request.resource.data.sku.size() <= 40
+          && request.resource.data.barcode is string && request.resource.data.barcode.size() <= 40
+          && productReferencesValid())
+        || (productUpdateValid(id) && canUpdateProduct(id) && productReferencesValid())
+      );
+
+      allow delete: if storeAccess(storeId) && (resource.data.get('stockQuantity', 0) == 0
+                    && resource.data.get('incomingQty', 0) == 0
+                    && (isOwner() || can('products_delete')));
+    }
+
+    match /stores/{storeId}/product_costs/{id} {
+      // Older cost records also contain margins; cost-only users get filtered data.
+      allow read: if storeAccess(storeId) && (isOwner() || can('products_view_cost'));
+
+      // Catalog operations create a zero-cost placeholder only. Actual received
+      // costs are written by the trusted GRN gateway, never by a receiving browser.
+      function catalogPlaceholder() {
+        return hasAnyPerm(['products_create', 'products_approve', 'approve_catalog'])
+          && request.resource.data.purchasePrice == 0
+          && request.resource.data.get('costPrice', 0) == 0
+          && request.resource.data.get('marginPercent', 0) == 0
+          && getAfter(/databases/$(database)/documents/stores/$(myStoreId())/products/$(id)).data.status == 'ACTIVE';
+      }
+      function legacySpotCost() {
+        return can('spot_purchase') && can('products_view_cost');
+      }
+      allow create: if storeAccess(storeId) && (isOwner() || (isValidProductCost(request.resource.data, id)
+        && !request.resource.data.keys().hasAny(['openingCosts','openingSetup'])
+        && (catalogPlaceholder() || legacySpotCost())));
+      allow update: if storeAccess(storeId) && (isOwner() || (isValidProductCost(request.resource.data, id)
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['openingCosts','openingSetup'])
+        && (legacySpotCost() || (catalogPlaceholder()
+          && resource.data.get('purchasePrice', 0) == 0
+          && resource.data.get('costPrice', 0) == 0
+          && resource.data.get('marginPercent', 0) == 0))));
+
+      allow delete: if storeAccess(storeId) && (isOwner() || hasAnyPerm(['products_delete', 'products_approve', 'approve_catalog']));
+    }
+
+    // ---------- 4. Approvals Collection ----------
+    match /stores/{storeId}/approvals/{id} {
+      allow read: if storeAccess(storeId) && (isOwner()
+                  || (signedIn() && resource.data.submittedByUid == request.auth.uid)
+                  || (resource.data.type == 'USER' && can('approve_staff'))
+                  || (resource.data.type in ['ROLE', 'ROLE_EDIT'] && can('approve_roles'))
+                  || (resource.data.type == 'PRODUCT' && hasAnyPerm(['products_approve', 'approve_catalog']))
+                  || (resource.data.type == 'BRAND' && hasAnyPerm(['brands_approve', 'approve_catalog']))
+                  || (resource.data.type == 'CATEGORY' && hasAnyPerm(['categories_approve', 'approve_catalog']))
+                  || (resource.data.type == 'SUBCATEGORY' && hasAnyPerm(['subcategories_approve', 'approve_catalog'])));
+
+      allow create: if storeAccess(storeId) && request.resource.data.type == 'USER'
+        && request.resource.data.submittedByUid == request.auth.uid
+        && request.resource.data.status == 'PENDING'
+        && isValidApproval(request.resource.data, id) && can('users_manage');
+      allow create: if storeAccess(storeId) && catalogType(request.resource.data.type)
+        && catalogProposalIdentity(request.resource.data, id)
+        && request.resource.data.submittedByUid == request.auth.uid
+        && request.resource.data.status == 'PENDING'
+        && isValidApproval(request.resource.data, id)
+        && ((request.resource.data.type == 'PRODUCT' && hasAnyPerm(['products_propose', 'catalog_propose']))
+          || (request.resource.data.type == 'BRAND' && hasAnyPerm(['brands_propose', 'catalog_propose']))
+          || (request.resource.data.type == 'CATEGORY' && isApprovalRootCategory(request.resource.data) && hasAnyPerm(['categories_propose', 'catalog_propose']))
+          || (request.resource.data.type == 'SUBCATEGORY' && isApprovalSubCategory(request.resource.data) && hasAnyPerm(['subcategories_propose', 'catalog_propose'])));
+      allow create: if storeAccess(storeId) && request.resource.data.type in ['ROLE', 'ROLE_EDIT']
+        && request.resource.data.submittedByUid == request.auth.uid
+        && request.resource.data.status == 'PENDING'
+        && isValidApproval(request.resource.data, id) && can('roles_manage');
+
+      allow update: if storeAccess(storeId) && resource.data.type == 'USER'
+        && can('approve_staff') && resource.data.submittedByUid != request.auth.uid
+        && resource.data.status == 'PENDING'
+        && request.resource.data.status in ['APPROVED', 'REJECTED']
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'approvedBy', 'approverName', 'resolvedAt', 'rejectionReason', 'rejectedBy', 'rejecterName']);
+      allow update: if storeAccess(storeId) && (validCatalogApprovalResult(request.resource.data) && (isOwner()
+                    || canResolveCatalog(request.resource.data)
+                    || (!catalogType(resource.data.type) && (
+                      isValidApprovalResolution(request.resource.data)
+                      && areImmutableFieldsUnchanged(['id', 'type', 'title', 'itemData', 'submittedBy', 'submittedByUid', 'submittedAt', 'submittedRoleId', 'submittedRoleName'])
+                      && ('status' in resource.data) && resource.data.status == 'PENDING'
+                      && request.resource.data.status in ['APPROVED', 'REJECTED']
+                      && (
+                        (
+                          (('submittedByUid' in resource.data) && resource.data.submittedByUid != request.auth.uid)
+                          && (
+                            (('type' in resource.data) && resource.data.type == 'USER' && can('approve_staff'))
+                            || (('type' in resource.data) && resource.data.type in ['ROLE', 'ROLE_EDIT'] && can('approve_roles') && (
+                                 request.resource.data.status != 'APPROVED'
+                                 || (
+                                   ('itemData' in resource.data) && resource.data.itemData is map
+                                   && ('permissions' in resource.data.itemData) && resource.data.itemData.permissions is list
+                                   && !resource.data.itemData.permissions.hasAny(criticalPermissions())
+                                   && !resource.data.itemData.permissions.hasAny(legacyCriticalAliases())
+                                 )
+                               ))
+                            || (('type' in resource.data) && resource.data.type == 'PRODUCT' && hasAnyPerm(['products_approve', 'approve_catalog']))
+                            || (('type' in resource.data) && resource.data.type == 'BRAND' && hasAnyPerm(['brands_approve', 'approve_catalog']))
+                            || (('type' in resource.data) && resource.data.type == 'CATEGORY' && isApprovalRootCategory(resource.data) && hasAnyPerm(['categories_approve', 'approve_catalog']))
+                            || (('type' in resource.data) && resource.data.type == 'SUBCATEGORY' && isApprovalSubCategory(resource.data) && hasAnyPerm(['subcategories_approve', 'approve_catalog']))
+                          )
+                        )
+                        || (
+                          can('users_manage')
+                          && ('type' in resource.data) && resource.data.type == 'USER'
+                          && request.resource.data.status == 'REJECTED'
+                          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'rejectionReason', 'resolvedAt', 'rejectedBy', 'rejecterName'])
+                          && ('itemData' in resource.data) && resource.data.itemData is map
+                          && ('id' in resource.data.itemData) && resource.data.itemData.id is string
+                          && resource.data.itemData.id.size() >= 1 && !resource.data.itemData.id.matches('.*[/].*')
+                          && !exists(/databases/$(database)/documents/users/$(resource.data.itemData.id))
+                        )
+                      )
+                    ))));
+
+      allow delete: if storeAccess(storeId) && (isOwner());
+    }
+
+    // ---------- 5. Suppliers, PR, PO, GRN & Stock Ledger ----------
+    match /stores/{storeId}/suppliers/{supplierId} {
+      allow read: if storeAccess(storeId) && (isOwner() || hasAnyPerm(['suppliers_manage', 'po_create', 'po_approve', 'purchases_view', 'spot_purchase']));
+      allow create: if storeAccess(storeId) && (uniqueIdentity('suppliers', supplierId, request.resource.data) && ((isOwner() && request.resource.data.get('name','').size() > 0 && request.resource.data.name.size() <= 100 && supplierBounds(request.resource.data)) || (
+                      can('suppliers_manage')
+                      && isValidSupplier(request.resource.data, supplierId)
+                      && (!('createdByUid' in request.resource.data) || request.resource.data.createdByUid == request.auth.uid)
+                    )));
+      allow update: if storeAccess(storeId) && ((!request.resource.data.diff(resource.data).affectedKeys().hasAny(['name', 'gstin']) || uniqueIdentity('suppliers', supplierId, request.resource.data)) && ((isOwner() && request.resource.data.get('name','').size() > 0 && request.resource.data.name.size() <= 100 && supplierBounds(request.resource.data)) || (
+                      can('suppliers_manage')
+                      && isValidSupplier(request.resource.data, supplierId)
+                      && areImmutableFieldsUnchanged(['id', 'createdBy', 'createdByUid', 'createdAt'])
+                    )));
+      allow delete: if storeAccess(storeId) && (isOwner() || can('suppliers_manage'));
+    }
+
+    function validPRReservation(prId) {
+      let poId = request.resource.data.get('allocationPoId', '');
+      let before = resource.data.get('poAllocations', {});
+      let after = request.resource.data.get('poAllocations', {});
+      let legacyId = resource.data.get('linkedPoId', '');
+      let path = /databases/$(database)/documents/stores/$(myStoreId())/purchase_orders/$(poId);
+      return poId is string && poId.size() > 0 && after is map && after.size() <= 200
+        && after.diff(before).affectedKeys().hasOnly([poId, legacyId])
+        && (legacyId == '' || legacyId == null || legacyId == poId || before.size() > 0
+          || (after.get(legacyId, []) == get(/databases/$(database)/documents/stores/$(myStoreId())/purchase_orders/$(legacyId)).data.items))
+        && ((existsAfter(path)
+          && getAfter(path).data.prId == prId
+          && ((getAfter(path).data.status in ['CANCELLED', 'REJECTED'] && !after.keys().hasAny([poId]))
+            || (!(getAfter(path).data.status in ['CANCELLED', 'REJECTED'])
+              && after.get(poId, []) == getAfter(path).data.get('receivingItems', getAfter(path).data.items))))
+          || (!existsAfter(path) && !after.keys().hasAny([poId])
+            && get(path).data.status in ['DRAFT', 'CANCELLED', 'REJECTED']))
+        && request.resource.data.status == resource.data.status;
+    }
+    function validPOLink(data, poId) {
+      return data.get('prId', null) == null || (
+        get(/databases/$(database)/documents/stores/$(myStoreId())/purchase_requisitions/$(data.prId)).data.status in ['APPROVED', 'PARTIALLY_APPROVED', 'PO_CREATED']
+        && ((data.status in ['CANCELLED', 'REJECTED']
+            && !getAfter(/databases/$(database)/documents/stores/$(myStoreId())/purchase_requisitions/$(data.prId)).data.get('poAllocations', {}).keys().hasAny([poId]))
+          || (!(data.status in ['CANCELLED', 'REJECTED'])
+            && getAfter(/databases/$(database)/documents/stores/$(myStoreId())/purchase_requisitions/$(data.prId)).data.get('poAllocations', {}).get(poId, []) == data.get('receivingItems', data.items))));
+    }
+    match /stores/{storeId}/purchase_requisitions/{prId} {
+      // Reservations contain PO costs; other PR users receive a filtered callable projection.
+      allow read: if storeAccess(storeId) && (isOwner() || hasAnyPerm(['pr_view', 'pr_create', 'pr_approve', 'po_create', 'po_approve']));
+
+      allow create: if storeAccess(storeId) && (isOwner() || (
+                      can('pr_create')
+                      && isValidPR(request.resource.data, prId)
+                      && request.resource.data.status == 'PENDING_APPROVAL'
+                      && (!('createdByUid' in request.resource.data) || request.resource.data.createdByUid == request.auth.uid)
+                    ));
+
+      allow update: if storeAccess(storeId) && (
+        (can('pr_create') && resource.data.status == 'CHANGES_REQUESTED'
+          && resource.data.createdByUid == request.auth.uid && request.resource.data.status == 'PENDING_APPROVAL'
+          && isValidPR(request.resource.data, prId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['items', 'priority', 'notes', 'totalQty', 'status']))
+        || (isValidPR(request.resource.data, prId)
+          && areImmutableFieldsUnchanged(['id', 'prNumber', 'priority', 'notes', 'items', 'totalQty', 'createdBy', 'createdByUid', 'createdAt'])
+          && (
+            (can('pr_approve')
+              && resource.data.status == 'PENDING_APPROVAL'
+              && request.resource.data.status in ['APPROVED', 'PARTIALLY_APPROVED', 'CHANGES_REQUESTED', 'REJECTED']
+              && (!('createdByUid' in resource.data) || resource.data.createdByUid != request.auth.uid)
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'reviewNote', 'reviewedBy', 'reviewedByUid', 'reviewedAt', 'lineReviews']))
+            || ((isOwner() || hasAnyPerm(['po_create', 'po_approve']))
+              && resource.data.status in ['APPROVED', 'PARTIALLY_APPROVED', 'PO_CREATED']
+              && validPRReservation(prId)
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'linkedPoId', 'linkedPoNumber', 'poAllocations', 'allocationPoId']))
+          )));
+
+      allow delete: if storeAccess(storeId) && (isOwner());
+    }
+
+    // Dispatch records are written exclusively by trusted Cloud Functions, including for admins.
+    match /stores/{storeId}/purchase_order_dispatches/{poId} {
+      allow read: if storeAccess(storeId) && (isOwner() || (can('products_view_cost') && can('mrp_view') && can('selling_price_view') && hasAnyPerm(['purchases_view', 'po_create', 'po_approve'])));
+      allow write: if storeAccess(storeId) && (false);
+    }
+
+    match /stores/{storeId}/purchase_orders/{poId} {
+      allow read: if storeAccess(storeId) && (isOwner() || (can('products_view_cost') && hasAnyPerm(['purchases_view','po_create','po_approve','grn_create','grn_verify','pricing_approve','margin_exceptions','margin_view'])));
+      allow create: if storeAccess(storeId) && ((isOwner() || can('po_create')) && isValidPO(request.resource.data, poId)
+        && request.resource.data.createdByUid == request.auth.uid
+        && request.resource.data.status in ['PENDING_APPROVAL','ORDERED']
+        && (request.resource.data.status != 'ORDERED' || can('po_approve'))
+        && validPOLink(request.resource.data, poId));
+      allow update: if storeAccess(storeId) && (isOwner() || (can('po_approve') && resource.data.createdByUid != request.auth.uid
+        && resource.data.status in ['PENDING_APPROVAL','CHANGES_REQUESTED']
+        && request.resource.data.status in ['ORDERED','REJECTED','CANCELLED']
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','approvalNote','approvedBy','approvedByUid','approvedAt','updatedAt'])));
+
+      allow delete: if storeAccess(storeId) && (isOwner() || (
+                      can('po_create')
+                      && ('status' in resource.data)
+                      && (resource.data.status == 'DRAFT' || resource.data.status == 'CANCELLED')
+                    ));
+    }
+
+    // One atomic batch-group document per product avoids a rules read for every expiry group.
+    match /stores/{storeId}/stock_batches/{productId} {
+      allow read: if storeAccess(storeId) && (isOwner() || (can('products_view_cost') && can('mrp_view')));
+      function validBatchCredit() {
+        let data = request.resource.data;
+        let receiptPath = /databases/$(database)/documents/stores/$(myStoreId())/goods_receipts/$(data.lastReceiptId);
+        let receipt = getAfter(receiptPath).data;
+        return data.keys().hasOnly(['productId', 'groups', 'totalReceivedQuantity', 'lastReceiptId', 'lastAcceptedQty', 'updatedAt'])
+          && data.productId == productId && data.groups is map
+          && data.lastAcceptedQty is int && data.lastAcceptedQty > 0
+          && !exists(receiptPath) && receipt.status == 'VERIFIED'
+          && receipt.receivedByUid == request.auth.uid
+          && receipt.batchCredits[productId] == data.lastAcceptedQty
+          && data.totalReceivedQuantity == (exists(/databases/$(database)/documents/stores/$(myStoreId())/stock_batches/$(productId)) ? resource.data.totalReceivedQuantity : 0) + data.lastAcceptedQty;
+      }
+      allow create, update: if storeAccess(storeId) && (false);
+      allow delete: if storeAccess(storeId) && (false);
+    }
+
+    match /stores/{storeId}/goods_receipts/{grnId} {
+      allow read: if storeAccess(storeId) && (isOwner() || hasAnyPerm(['grn_view','grn_create','grn_verify','purchases_view']));
+      allow create: if storeAccess(storeId) && ((isOwner() || (can('grn_create') && can('mrp_record'))) && isValidGRN(request.resource.data, grnId)
+        && request.resource.data.receivedByUid == request.auth.uid && request.resource.data.status == 'VERIFIED'
+        && get(/databases/$(database)/documents/stores/$(myStoreId())/purchase_orders/$(request.resource.data.poId)).data.unitCosts is map
+        && !get(/databases/$(database)/documents/stores/$(myStoreId())/purchase_orders/$(request.resource.data.poId)).data.unitCosts.values().hasAny([0, '0', '', null, false])
+        && get(/databases/$(database)/documents/stores/$(myStoreId())/purchase_order_receiving/$(request.resource.data.poId)).data.status in ['ORDERED','PARTIALLY_RECEIVED']
+        && getAfter(/databases/$(database)/documents/stores/$(myStoreId())/purchase_order_receiving/$(request.resource.data.poId)).data.lastReceiptId == grnId);
+      allow update: if storeAccess(storeId) && (false);
+
+      allow delete: if storeAccess(storeId) && (isOwner());
+    }
+
+    match /stores/{storeId}/stock_movements/{movId} {
+      allow read: if storeAccess(storeId) && (isOwner() || can('stock_ledger_view'));
+      allow create: if storeAccess(storeId) && isOwner();
+      allow create: if storeAccess(storeId) && can('stock_adjust')
+        && isValidStockMovement(request.resource.data, movId)
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.type in ['ADJUST_ADD', 'ADJUST_DEDUCT'];
+      allow create: if storeAccess(storeId) && isValidStockMovement(request.resource.data, movId)
+        && request.resource.data.userId == request.auth.uid
+        && ((hasAnyPerm(['grn_create','spot_purchase']) && request.resource.data.type == 'PURCHASE_INWARD')
+          || (can('pos_billing') && request.resource.data.type == 'SALE')
+          || (can('sales_returns') && request.resource.data.type == 'SALE_RETURN'));
+      allow update, delete: if storeAccess(storeId) && (false);
+    }
+
+    match /stores/{storeId}/counters/{counterId} {
+      allow read: if storeAccess(storeId) && (isOwner() || canAccessCounter(counterId));
+      allow create: if storeAccess(storeId) && (isOwner() || (
+                      canAccessCounter(counterId)
+                      && isValidCounter(request.resource.data)
+                      && request.resource.data.value == 1
+                    ));
+      allow update: if storeAccess(storeId) && (isOwner() || (
+                      canAccessCounter(counterId)
+                      && isValidCounter(request.resource.data)
+                      && (
+                        (!('value' in resource.data) && request.resource.data.value == 1)
+                        || (('value' in resource.data) && resource.data.value is number && request.resource.data.value == resource.data.value + 1)
+                      )
+                    ));
+      allow delete: if storeAccess(storeId) && (false);
+    }
+
+    // Single-shop identity. These are business contact fields, never credentials.
+    match /stores/{storeId}/shop_settings/{shopId} {
+      allow get: if storeAccess(storeId) && (shopId == 'default' && isActiveStaff());
+      allow create, update: if storeAccess(storeId) && (shopId == 'default' && isOwner()
+        && request.resource.data.keys().hasOnly(['name', 'legalName', 'email', 'phone', 'address', 'gstin', 'updatedBy', 'updatedAt'])
+        && request.resource.data.keys().hasAll(['name', 'legalName', 'email', 'phone', 'address', 'gstin', 'updatedBy', 'updatedAt'])
+        && request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 100
+        && request.resource.data.legalName is string && request.resource.data.legalName.size() <= 150
+        && request.resource.data.email is string && request.resource.data.email.size() <= 150
+        && request.resource.data.phone is string && request.resource.data.phone.matches('^[0-9]{10}$')
+        && request.resource.data.address is string && request.resource.data.address.size() <= 250
+        && request.resource.data.gstin is string && request.resource.data.gstin.matches('^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$')
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt is string && request.resource.data.updatedAt.size() <= 40);
+    }
+
+    // Sales writes are performed only by authenticated callable backend operations.
+    // Admin SDK bypasses these rules, so functions independently validate profile/role/inputs.
+    // Spark: financial authority stays in Rules, while the browser uses SDK transactions.
+    function validOwnId(id) { return signedIn() && id.matches(request.auth.uid + '_.*'); }
+    function canViewStock() { return isActiveStaff() && hasAnyPerm(['pricing_view','stock_view','stock_ledger_view','grn_view','grn_create','grn_verify','pricing_request','pricing_approve','margin_manage','pos_billing','products_view_cost']); }
+    function pricingAuthority() { return isOwner() || (isActiveStaff() && myRole().permissions.hasAll(['pricing_approve','products_view_cost','margin_view','mrp_view'])); }
+    function canApplyStockOperation(id) {
+      let operation = request.resource.data.get('lastStockOperation', {});
+      let key = operation.get('id', '_');
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stockQuantity','incomingQty','updatedAt','lastStockOperation'])
+        && request.resource.data.stockQuantity >= 0 && (
+          (operation.get('type','') == 'GRN' && can('grn_create')
+            && !exists(/databases/$(database)/documents/stores/$(myStoreId())/goods_receipts/$(key))
+            && getAfter(/databases/$(database)/documents/stores/$(myStoreId())/goods_receipts/$(key)).data.receivedByUid == request.auth.uid
+            && request.resource.data.stockQuantity == resource.data.stockQuantity + getAfter(/databases/$(database)/documents/stores/$(myStoreId())/goods_receipts/$(key)).data.quantityByProduct[id])
+          || (operation.get('type','') == 'SALE' && can('pos_billing')
+            && !exists(/databases/$(database)/documents/stores/$(myStoreId())/sales/$(key))
+            && getAfter(/databases/$(database)/documents/stores/$(myStoreId())/sales/$(key)).data.cashierUid == request.auth.uid
+            && request.resource.data.stockQuantity == resource.data.stockQuantity - getAfter(/databases/$(database)/documents/stores/$(myStoreId())/sales/$(key)).data.lineByProduct[id].quantityMilli / 1000)
+          || (operation.get('type','') == 'RETURN' && can('sales_returns')
+            && !exists(/databases/$(database)/documents/stores/$(myStoreId())/sales_refunds/$(key))
+            && getAfter(/databases/$(database)/documents/stores/$(myStoreId())/sales_refunds/$(key)).data.cashierUid == request.auth.uid
+            && request.resource.data.stockQuantity == resource.data.stockQuantity + getAfter(/databases/$(database)/documents/stores/$(myStoreId())/sales_refunds/$(key)).data.restockByProduct.get(id,0))
+        );
+    }
+    function stockDelta(id, operation) {
+      let key = operation.get('id','_');
+      return operation.get('type','') == 'GRN' ? getAfter(/databases/$(database)/documents/stores/$(myStoreId())/goods_receipts/$(key)).data.quantityByProduct[id]
+        : operation.get('type','') == 'SALE' ? -getAfter(/databases/$(database)/documents/stores/$(myStoreId())/sales/$(key)).data.lineByProduct[id].quantityMilli / 1000
+        : getAfter(/databases/$(database)/documents/stores/$(myStoreId())/sales_refunds/$(key)).data.restockByProduct.get(id,0);
+    }
+    function validStockQuantity(id) {
+      let d=request.resource.data;
+      let before=resource == null ? 0 : resource.data.get('quantity',0);
+      let key=d.lastOperation.id;
+      return d.productId == id && d.quantity is number && d.quantity >= 0
+        && d.lastOperation.type in ['GRN','SALE','RETURN']
+        && ((d.lastOperation.type == 'GRN' && !exists(/databases/$(database)/documents/stores/$(myStoreId())/goods_receipts/$(key)) && getAfter(/databases/$(database)/documents/stores/$(myStoreId())/goods_receipts/$(key)).data.receivedByUid == request.auth.uid)
+          || (d.lastOperation.type == 'SALE' && !exists(/databases/$(database)/documents/stores/$(myStoreId())/sales/$(key)) && getAfter(/databases/$(database)/documents/stores/$(myStoreId())/sales/$(key)).data.cashierUid == request.auth.uid)
+          || (d.lastOperation.type == 'RETURN' && !exists(/databases/$(database)/documents/stores/$(myStoreId())/sales_refunds/$(key)) && getAfter(/databases/$(database)/documents/stores/$(myStoreId())/sales_refunds/$(key)).data.cashierUid == request.auth.uid))
+        && d.quantity == before + stockDelta(id,d.lastOperation)
+        && (d.lastOperation.type != 'SALE' || (validSaleLine(getAfter(/databases/$(database)/documents/stores/$(myStoreId())/sales/$(d.lastOperation.id)).data.lineByProduct[id]) && validSaleAllocationLine(id,getAfter(/databases/$(database)/documents/stores/$(myStoreId())/sales/$(d.lastOperation.id)).data.lineByProduct[id])))
+        && ((d.lastOperation.type == 'GRN' && can('grn_create')) || (d.lastOperation.type == 'SALE' && can('pos_billing')) || (d.lastOperation.type == 'RETURN' && can('sales_returns')));
+    }
+    match /stores/{storeId}/purchase_order_receiving/{id} {
+      allow read: if storeAccess(storeId) && (isOwner() || hasAnyPerm(['purchases_view','po_create','po_approve','pr_view','pr_create','pr_approve','grn_view','grn_create','grn_verify']));
+      allow create: if storeAccess(storeId) && ((isOwner() || can('po_create')) && request.resource.data.items == getAfter(/databases/$(database)/documents/stores/$(myStoreId())/purchase_orders/$(id)).data.receivingItems
+        && request.resource.data.status == getAfter(/databases/$(database)/documents/stores/$(myStoreId())/purchase_orders/$(id)).data.status);
+      allow update: if storeAccess(storeId) && (isOwner() || (can('po_approve') && request.resource.data.status == getAfter(/databases/$(database)/documents/stores/$(myStoreId())/purchase_orders/$(id)).data.status
+        && request.resource.data.items == getAfter(/databases/$(database)/documents/stores/$(myStoreId())/purchase_orders/$(id)).data.receivingItems)
+        || (can('grn_create') && resource.data.status in ['ORDERED','PARTIALLY_RECEIVED']
+          && request.resource.data.status in ['PARTIALLY_RECEIVED','COMPLETED']
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['items','totalReceivedQty','status','lastReceivedAt','lastInvoiceNumber','lastReceiptId'])
+          && getAfter(/databases/$(database)/documents/stores/$(myStoreId())/goods_receipts/$(request.resource.data.lastReceiptId)).data.poId == id
+          && request.resource.data.totalReceivedQty == resource.data.get('totalReceivedQty',0) + getAfter(/databases/$(database)/documents/stores/$(myStoreId())/goods_receipts/$(request.resource.data.lastReceiptId)).data.totalAcceptedQty
+          && request.resource.data.totalReceivedQty <= resource.data.totalQty));
+      allow delete: if storeAccess(storeId) && (false);
+    }
+    match /stores/{storeId}/batch_stock/{id} {
+      allow read: if storeAccess(storeId) && (canViewStock());
+      allow create,update: if storeAccess(storeId) && (validStockQuantity(id) && request.resource.data.keys().hasOnly(['productId','groups','quantity','lastOperation','updatedAt']));
+      allow delete: if storeAccess(storeId) && (false);
+    }
+    match /stores/{storeId}/receipt_stock/{id} {
+      allow read: if storeAccess(storeId) && (canViewStock());
+      allow create,update: if storeAccess(storeId) && (validStockQuantity(id) && request.resource.data.keys().hasOnly(['productId','layers','quantity','lastOperation','updatedAt']));
+      allow delete: if storeAccess(storeId) && (false);
+    }
+    match /stores/{storeId}/batch_labels/{id} {
+      allow read: if storeAccess(storeId) && (can('mrp_view'));
+      allow create: if storeAccess(storeId) && ((can('grn_create') && can('mrp_record')) && request.resource.data.productId == id);
+      allow update: if storeAccess(storeId) && ((can('grn_create') && can('mrp_record')) && request.resource.data.productId == id
+        && request.resource.data.groups.diff(resource.data.groups).changedKeys().size() == 0
+        && request.resource.data.groups.diff(resource.data.groups).removedKeys().size() == 0);
+      allow delete: if storeAccess(storeId) && (false);
+    }
+    function configuredMinimum(scope) {
+      let path=/databases/$(database)/documents/stores/$(myStoreId())/margin_policies/$(scope);
+      return exists(path) && get(path).data.minimum != null ? get(path).data.minimum : -1;
+    }
+    function effectiveScope(id) {
+      let p=get(/databases/$(database)/documents/stores/$(myStoreId())/products/$(id)).data;
+      let category=get(/databases/$(database)/documents/stores/$(myStoreId())/categories/$(p.categoryId)).data;
+      let productScope='product_'+id;
+      let subScope='category_'+p.categoryId;
+      let rootScope='category_'+p.get('departmentId',category.get('parentId',p.categoryId));
+      return configuredMinimum(productScope) >= 0 ? productScope
+        : category.get('parentId',null) != null && configuredMinimum(subScope) >= 0 ? subScope
+        : configuredMinimum(rootScope) >= 0 ? rootScope : 'store';
+    }
+    function expiryMillis(g) {
+      let parts=g.expiryDate == '' ? ['9999','12','31'] : g.expiryDate.split('-');
+      return g.expiryDate == '' ? 9007199254740991 : timestamp.date(int(parts[0]),int(parts[1]),int(parts[2])).toMillis()+66599000;
+    }
+    function receiptUnitCost(id,key,layer) {
+      return layer.get('costSource','PO') == 'EXISTING_STOCK_SETUP'
+        ? get(/databases/$(database)/documents/stores/$(myStoreId())/product_costs/$(id)).data.openingCosts[key].unitCostPaise
+        : get(/databases/$(database)/documents/stores/$(myStoreId())/purchase_orders/$(layer.poId)).data.unitCosts[id];
+    }
+    function validLayerApproval(id,key,a) {
+      let layer=get(/databases/$(database)/documents/stores/$(myStoreId())/receipt_stock/$(id)).data.layers[key];
+      let label=get(/databases/$(database)/documents/stores/$(myStoreId())/batch_labels/$(id)).data.groups[layer.batchId];
+      let price=get(/databases/$(database)/documents/stores/$(myStoreId())/retail_prices/$(id)).data;
+      let binding=get(/databases/$(database)/documents/stores/$(myStoreId())/pricing_rule_bindings/$(id)).data;
+      let cost=receiptUnitCost(id,key,layer);
+      return a.status == 'PENDING' || (a.status == 'READY' && a.approvedBy == request.auth.uid
+        && a.batchId == layer.batchId && a.priceVersion == price.version
+        && a.policyScope == binding.scope && a.policyStamp == binding.version
+        && cost is int && cost > 0 && price.pricePaise <= label.mrpPaise && binding.minimum != null && binding.minimum >= 0
+        && a.expiresAt == expiryMillis(label) && request.time.toMillis() <= a.expiresAt
+        && ((price.pricePaise-cost)*100 >= binding.minimum*price.pricePaise
+          || (can('margin_exceptions') && a.get('exception',false) == true && a.validUntil is string)));
+    }
+    function approvalAt(id,d,i) { return i >= d.changedLayerIds.size() || validLayerApproval(id,d.changedLayerIds[i],d.layers[d.changedLayerIds[i]]); }
+    match /stores/{storeId}/pricing_rule_bindings/{id} {
+      allow read: if storeAccess(storeId) && (hasAnyPerm(['margin_view','margin_manage']));
+      allow create,update: if storeAccess(storeId) && (can('margin_manage') || (pricingAuthority()
+        && request.resource.data.scope == effectiveScope(id)
+        && request.resource.data.minimum == configuredMinimum(request.resource.data.scope)
+        && request.resource.data.categoryId == get(/databases/$(database)/documents/stores/$(myStoreId())/products/$(id)).data.categoryId));
+      allow delete: if storeAccess(storeId) && (false);
+    }
+    match /stores/{storeId}/stock_approvals/{id} {
+      allow read: if storeAccess(storeId) && (canViewStock());
+      allow create,update: if storeAccess(storeId) && ((pricingAuthority() || (can('margin_exceptions') && can('products_view_cost') && can('margin_view')))
+        && request.resource.data.productId == id && request.resource.data.layers is map
+        && request.resource.data.changedLayerIds is list && request.resource.data.changedLayerIds.size() <= 4
+        && (resource == null ? request.resource.data.layers.keys().hasOnly(request.resource.data.changedLayerIds)
+          : request.resource.data.layers.diff(resource.data.layers).affectedKeys().hasOnly(request.resource.data.changedLayerIds))
+        && approvalAt(id,request.resource.data,0) && approvalAt(id,request.resource.data,1) && approvalAt(id,request.resource.data,2) && approvalAt(id,request.resource.data,3));
+      allow delete: if storeAccess(storeId) && (false);
+    }
+    match /stores/{storeId}/grn_mrp/{id} {
+      allow read: if storeAccess(storeId) && (can('mrp_view'));
+      allow create: if storeAccess(storeId) && (can('grn_create') && can('mrp_record') && getAfter(/databases/$(database)/documents/stores/$(myStoreId())/goods_receipts/$(id)).data.receivedByUid == request.auth.uid);
+      allow update,delete: if storeAccess(storeId) && (false);
+    }
+    match /stores/{storeId}/receipt_pricing_requests/{id} {
+      allow read: if storeAccess(storeId) && (canViewStock());
+      allow create,update: if storeAccess(storeId) && ((can('grn_create') && request.resource.data.status == 'PENDING') || pricingAuthority() || can('margin_exceptions'));
+      allow delete: if storeAccess(storeId) && (false);
+    }
+    match /stores/{storeId}/margin_policies/{id} {
+      // POS checkout reads the effective margin rules so it can validate each
+      // allocated stock batch. This grants policy visibility to cashiers, not
+      // permission to change margin settings.
+      allow read: if storeAccess(storeId) && (hasAnyPerm(['margin_manage','margin_view','pos_billing']));
+      allow create: if storeAccess(storeId) && (can('margin_manage') && request.resource.data.keys().hasOnly(['minimum','updatedBy','updatedAt'])
+        && request.resource.data.updatedBy == request.auth.uid
+        && (id == 'store' ? (request.resource.data.minimum is number && request.resource.data.minimum >= 0 && request.resource.data.minimum < 100) : (request.resource.data.minimum == null || (request.resource.data.minimum is number && request.resource.data.minimum >= 0 && request.resource.data.minimum < 100)))
+        && (id == 'store' || (id.matches('product_.*') && get(/databases/$(database)/documents/stores/$(myStoreId())/products/$(id.replace('^product_',''))).data.status == 'ACTIVE')
+          || (id.matches('category_.*') && get(/databases/$(database)/documents/stores/$(myStoreId())/categories/$(id.replace('^category_',''))).data.status == 'ACTIVE')))
+        || (isSuperAdmin() && id == 'store' && request.resource.data.keys().hasOnly(['minimum','updatedBy','updatedAt'])
+          && request.resource.data.minimum is number && request.resource.data.minimum >= 0 && request.resource.data.minimum < 100
+          && request.resource.data.updatedBy == request.auth.uid
+          && getAfter(storeDocumentPath(storeId)).data.createdByUid == request.auth.uid
+          && getAfter(storeDocumentPath(storeId)).data.initialMinimumMargin == request.resource.data.minimum);
+      allow update: if storeAccess(storeId) && (can('margin_manage') && request.resource.data.keys().hasOnly(['minimum','updatedBy','updatedAt'])
+        && request.resource.data.updatedBy == request.auth.uid
+        && (id == 'store' ? (request.resource.data.minimum is number && request.resource.data.minimum >= 0 && request.resource.data.minimum < 100) : (request.resource.data.minimum == null || (request.resource.data.minimum is number && request.resource.data.minimum >= 0 && request.resource.data.minimum < 100)))
+        && (id == 'store' || (id.matches('product_.*') && get(/databases/$(database)/documents/stores/$(myStoreId())/products/$(id.replace('^product_',''))).data.status == 'ACTIVE')
+          || (id.matches('category_.*') && get(/databases/$(database)/documents/stores/$(myStoreId())/categories/$(id.replace('^category_',''))).data.status == 'ACTIVE')));
+      allow delete: if storeAccess(storeId) && (false);
+    }
+    match /stores/{storeId}/margin_policy_versions/{id} {
+      allow read: if storeAccess(storeId) && (isActiveStaff());
+      allow create: if (storeAccess(storeId) && can('margin_manage') && request.resource.data.keys().hasOnly(['version','configured']) && request.resource.data.version is string)
+        || (isSuperAdmin() && id in ['store','__epoch'] && request.resource.data.keys().hasOnly(['version','configured'])
+          && request.resource.data.version is string && request.resource.data.configured == (id == 'store')
+          && getAfter(storeDocumentPath(storeId)).data.createdByUid == request.auth.uid);
+      allow update: if storeAccess(storeId) && can('margin_manage') && request.resource.data.keys().hasOnly(['version','configured']) && request.resource.data.version is string;
+      allow delete: if storeAccess(storeId) && (false);
+    }
+    match /stores/{storeId}/pricing_versions/{id} {
+      allow read: if storeAccess(storeId) && (isActiveStaff());
+      allow create,update: if storeAccess(storeId) && (pricingAuthority() && request.resource.data.version == getAfter(/databases/$(database)/documents/stores/$(myStoreId())/retail_prices/$(id)).data.version);
+      allow delete: if storeAccess(storeId) && (false);
+    }
+    match /stores/{storeId}/retail_prices/{id} {
+      allow read: if storeAccess(storeId) && (can('selling_price_view'));
+      allow create,update: if storeAccess(storeId) && (pricingAuthority() && request.resource.data.pricePaise is int && request.resource.data.pricePaise > 0
+        && request.resource.data.approvedBy == request.auth.uid
+        && request.resource.data.version == (resource == null ? 1 : resource.data.version + 1));
+      allow delete: if storeAccess(storeId) && (false);
+    }
+    // Historical price proposals remain readable to pricing staff, but no new
+    // proposals or approval transitions are accepted. Prices are managed directly.
+    match /stores/{storeId}/pricing_requests/{id} {
+      allow read: if storeAccess(storeId) && (isOwner() || can('pricing_approve'));
+      allow write: if storeAccess(storeId) && (false);
+    }
+    function guardShard(id) { return id.matches('^[0-9A-F].*') ? '0' : id.matches('^[G-V].*') ? '1' : id.matches('^[W-Za-j].*') ? '2' : '3'; }
+    function saleGuard(id) { return get(/databases/$(database)/documents/stores/$(myStoreId())/spark_sale_guards/$(guardShard(id))).data.products[id]; }
+    function validGuardLayer(id,key,a) {
+      let receipt=get(/databases/$(database)/documents/stores/$(myStoreId())/receipt_stock/$(id)).data.layers[key];
+      let approval=getAfter(/databases/$(database)/documents/stores/$(myStoreId())/stock_approvals/$(id)).data.layers[key];
+      let cost=receiptUnitCost(id,key,receipt);
+      let binding=get(/databases/$(database)/documents/stores/$(myStoreId())/pricing_rule_bindings/$(id)).data;
+      let price=getAfter(/databases/$(database)/documents/stores/$(myStoreId())/retail_prices/$(id)).data.pricePaise;
+      return cost is int && cost > 0 && approval.status == 'READY' && a.diff(approval).affectedKeys().hasOnly(['minimumSalePricePaise'])
+        && a.minimumSalePricePaise == (approval.get('exception',false) ? price : math.ceil(cost * 100.0 / (100.0 - binding.minimum)));
+    }
+    function guardLayerAt(d,id,i) {
+      let key=i >= d.changedLayerIds.size() ? '_' : d.changedLayerIds[i];
+      return i >= d.changedLayerIds.size() || (d.products[id].layers.get(key,null) == null
+        ? getAfter(/databases/$(database)/documents/stores/$(myStoreId())/stock_approvals/$(id)).data.layers[key].status != 'READY'
+        : validGuardLayer(id,key,d.products[id].layers[key]));
+    }
+    match /stores/{storeId}/spark_sale_guards/{shard} {
+      allow read: if storeAccess(storeId) && (can('selling_price_view'));
+      allow create,update: if storeAccess(storeId) && ((pricingAuthority() || (can('margin_exceptions') && can('products_view_cost') && can('margin_view')))
+        && guardShard(request.resource.data.changedProductId) == shard
+        && request.resource.data.changedLayerIds.size() <= 4
+        && request.resource.data.products.diff(resource == null ? {} : resource.data.products).affectedKeys().hasOnly([request.resource.data.changedProductId])
+        && request.resource.data.products[request.resource.data.changedProductId].pricePaise == getAfter(/databases/$(database)/documents/stores/$(myStoreId())/retail_prices/$(request.resource.data.changedProductId)).data.pricePaise
+        && request.resource.data.products[request.resource.data.changedProductId].priceVersion == getAfter(/databases/$(database)/documents/stores/$(myStoreId())/retail_prices/$(request.resource.data.changedProductId)).data.version
+        && request.resource.data.products[request.resource.data.changedProductId].layers.diff(resource == null ? {} : resource.data.products.get(request.resource.data.changedProductId,{}).get('layers',{})).affectedKeys().hasOnly(request.resource.data.changedLayerIds)
+        && guardLayerAt(request.resource.data,request.resource.data.changedProductId,0) && guardLayerAt(request.resource.data,request.resource.data.changedProductId,1)
+        && guardLayerAt(request.resource.data,request.resource.data.changedProductId,2) && guardLayerAt(request.resource.data,request.resource.data.changedProductId,3));
+      allow delete: if storeAccess(storeId) && (false);
+    }
+    function validAllocation(productId,a,line) {
+      let guard=saleGuard(productId);
+      let approval=guard.layers[a.layerId];
+      return a.quantity is number && a.quantity > 0 && approval.status == 'READY' && approval.batchId == a.batchId
+        && approval.priceVersion == guard.priceVersion && approval.epoch == guard.epoch
+        && request.time.toMillis() <= approval.expiresAt
+        && line.totalPaise*1000 >= approval.minimumSalePricePaise*line.quantityMilli;
+    }
+    function allocationAt(line,i) { return i >= line.batchAllocations.size() || validAllocation(line.productId,line.batchAllocations[i],line); }
+    function allocationQty(line,i) { return i >= line.batchAllocations.size() ? 0 : line.batchAllocations[i].quantity; }
+    function validSaleAllocationLine(id,line) {
+      let guard=saleGuard(id);
+      return guard.epoch == get(/databases/$(database)/documents/stores/$(myStoreId())/margin_policy_versions/__epoch).data.version
+        && line.batchAllocations.size() > 0 && line.batchAllocations.size() <= 8
+        && (allocationQty(line,0)+allocationQty(line,1)+allocationQty(line,2)+allocationQty(line,3)+allocationQty(line,4)+allocationQty(line,5)+allocationQty(line,6)+allocationQty(line,7))*1000 == line.quantityMilli
+        && allocationAt(line,0) && allocationAt(line,1) && allocationAt(line,2) && allocationAt(line,3)
+        && allocationAt(line,4) && allocationAt(line,5) && allocationAt(line,6) && allocationAt(line,7);
+    }
+    function validSaleLine(line) {
+      let guard=saleGuard(line.productId);
+      return line.quantityMilli is int && line.quantityMilli > 0 && line.unitPricePaise is int && line.unitPricePaise >= 0
+        && line.basePricePaise == guard.pricePaise && (line.unitPricePaise == guard.pricePaise || can('pos_price_override'))
+        && line.discountPaise >= 0 && (line.discountPaise == 0 || can('pos_discount'))
+        && line.grossPaise == math.floor((line.unitPricePaise * line.quantityMilli + 500) / 1000)
+        && line.totalPaise == line.grossPaise-line.discountPaise && line.totalPaise >= 0;
+    }
+    function saleLineAt(d,i) { return i >= d.productIds.size() || getAfter(/databases/$(database)/documents/stores/$(myStoreId())/receipt_stock/$(d.productIds[i])).data.lastOperation.id == d.id; }
+    function saleAmountAt(d,i) { return i >= d.productIds.size() ? 0 : d.lineByProduct[d.productIds[i]].totalPaise; }
+    match /stores/{storeId}/sales/{id} {
+      allow read: if storeAccess(storeId) && (can('selling_price_view') && (hasAnyPerm(['sales_view','reports_view','sales_returns']) || (can('pos_billing') && resource.data.cashierUid == request.auth.uid)));
+      allow create: if storeAccess(storeId) && ((isOwner() || (isActiveStaff() && myRole().permissions.hasAll(['pos_billing','selling_price_view']))) && validOwnId(id) && request.resource.data.id == id && request.resource.data.cashierUid == request.auth.uid
+        && request.resource.data.productIds.size() > 0 && request.resource.data.productIds.size() <= 8
+        && request.resource.data.lineByProduct.size() == request.resource.data.productIds.size()
+        && request.resource.data.productIds.toSet().size() == request.resource.data.productIds.size()
+        && saleLineAt(request.resource.data,0) && saleLineAt(request.resource.data,1) && saleLineAt(request.resource.data,2) && saleLineAt(request.resource.data,3)
+        && saleLineAt(request.resource.data,4) && saleLineAt(request.resource.data,5) && saleLineAt(request.resource.data,6) && saleLineAt(request.resource.data,7)
+        && request.resource.data.totalPaise == saleAmountAt(request.resource.data,0)+saleAmountAt(request.resource.data,1)+saleAmountAt(request.resource.data,2)+saleAmountAt(request.resource.data,3)+saleAmountAt(request.resource.data,4)+saleAmountAt(request.resource.data,5)+saleAmountAt(request.resource.data,6)+saleAmountAt(request.resource.data,7)
+        && request.resource.data.totalPaise == request.resource.data.payment.cashPaise + request.resource.data.payment.electronicPaise
+        && get(/databases/$(database)/documents/stores/$(myStoreId())/register_sessions/$(request.resource.data.sessionId)).data.status == 'OPEN');
+      allow update: if storeAccess(storeId) && (can('sales_returns') && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lines','lineByProduct','productIds','refundedPaise','status'])
+        && request.resource.data.refundedPaise >= resource.data.refundedPaise && request.resource.data.refundedPaise <= resource.data.totalPaise);
+      allow delete: if storeAccess(storeId) && (false);
+    }
+    match /stores/{storeId}/sales_refunds/{id} {
+      allow read: if storeAccess(storeId) && (can('selling_price_view') && (hasAnyPerm(['sales_view','reports_view','sales_returns']) || resource.data.cashierUid == request.auth.uid));
+      allow create: if storeAccess(storeId) && (can('sales_returns') && validOwnId(id) && request.resource.data.cashierUid == request.auth.uid && request.resource.data.totalPaise > 0
+        && getAfter(/databases/$(database)/documents/stores/$(myStoreId())/sales/$(request.resource.data.saleId)).data.refundedPaise == get(/databases/$(database)/documents/stores/$(myStoreId())/sales/$(request.resource.data.saleId)).data.refundedPaise + request.resource.data.totalPaise);
+      allow update,delete: if storeAccess(storeId) && (false);
+    }
+    match /stores/{storeId}/held_carts/{id} {
+      // New drafts are checked for existence before the hold transaction writes.
+      // Existing bills and collection queries remain scoped to their cashier.
+      allow get: if storeAccess(storeId) && (can('selling_price_view') && can('pos_billing') && (resource == null || resource.data.cashierUid == request.auth.uid));
+      allow list: if storeAccess(storeId) && (can('selling_price_view') && can('pos_billing') && resource.data.cashierUid == request.auth.uid);
+      allow create: if storeAccess(storeId) && (can('pos_billing') && request.resource.data.cashierUid == request.auth.uid);
+      allow update: if storeAccess(storeId) && (can('pos_billing') && resource.data.cashierUid == request.auth.uid && request.resource.data.cashierUid == request.auth.uid);
+      allow delete: if storeAccess(storeId) && ((can('pos_void') || can('pos_billing')) && resource.data.cashierUid == request.auth.uid);
+    }
+    match /stores/{storeId}/register_sessions/{id} {
+      allow read: if storeAccess(storeId) && (hasAnyPerm(['register_manage','reports_view']) || (can('pos_billing') && resource.data.cashierUid == request.auth.uid));
+      allow create: if storeAccess(storeId) && (can('pos_billing') && validOwnId(id) && request.resource.data.cashierUid == request.auth.uid && request.resource.data.status == 'OPEN'
+        && getAfter(/databases/$(database)/documents/stores/$(myStoreId())/register_owners/$(request.auth.uid)).data.sessionId == id);
+      allow update: if storeAccess(storeId) && (can('pos_billing') && resource.data.cashierUid == request.auth.uid && resource.data.status == 'OPEN'
+        && (
+          (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['cashSalesPaise','lastOperation'])
+            && request.resource.data.lastOperation.type == 'SALE'
+            && getAfter(/databases/$(database)/documents/stores/$(myStoreId())/sales/$(request.resource.data.lastOperation.id)).data.sessionId == id
+            && request.resource.data.cashSalesPaise == resource.data.cashSalesPaise + getAfter(/databases/$(database)/documents/stores/$(myStoreId())/sales/$(request.resource.data.lastOperation.id)).data.payment.cashPaise)
+          || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['cashRefundsPaise','lastOperation'])
+            && request.resource.data.lastOperation.type == 'RETURN'
+            && getAfter(/databases/$(database)/documents/stores/$(myStoreId())/sales_refunds/$(request.resource.data.lastOperation.id)).data.sessionId == id
+            && request.resource.data.cashRefundsPaise == resource.data.cashRefundsPaise + (getAfter(/databases/$(database)/documents/stores/$(myStoreId())/sales_refunds/$(request.resource.data.lastOperation.id)).data.method == 'CASH' ? getAfter(/databases/$(database)/documents/stores/$(myStoreId())/sales_refunds/$(request.resource.data.lastOperation.id)).data.totalPaise : 0))
+          || (can('register_manage') && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['cashInPaise','cashOutPaise']))
+          || (request.resource.data.status == 'CLOSED' && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','expectedPaise','countedPaise','differencePaise','closingNote','closedAt'])
+            && request.resource.data.expectedPaise == resource.data.openingPaise + resource.data.cashSalesPaise - resource.data.cashRefundsPaise + resource.data.cashInPaise - resource.data.cashOutPaise
+            && request.resource.data.countedPaise >= 0 && request.resource.data.differencePaise == request.resource.data.countedPaise - request.resource.data.expectedPaise)
+        ));
+      allow delete: if storeAccess(storeId) && (false);
+    }
+    match /stores/{storeId}/register_movements/{id} {
+      allow read: if storeAccess(storeId) && (hasAnyPerm(['register_manage','reports_view']) || (can('pos_billing') && resource.data.cashierUid == request.auth.uid));
+      allow create: if storeAccess(storeId) && (can('register_manage') && validOwnId(id) && request.resource.data.cashierUid == request.auth.uid && request.resource.data.amountPaise > 0);
+      allow update,delete: if storeAccess(storeId) && (false);
+    }
+    match /stores/{storeId}/register_owners/{id} {
+      allow read: if storeAccess(storeId) && (request.auth.uid == id);
+      allow create: if storeAccess(storeId) && (can('pos_billing') && request.auth.uid == id && getAfter(/databases/$(database)/documents/stores/$(myStoreId())/register_sessions/$(request.resource.data.sessionId)).data.status == 'OPEN');
+      allow delete: if storeAccess(storeId) && (can('pos_billing') && request.auth.uid == id && getAfter(/databases/$(database)/documents/stores/$(myStoreId())/register_sessions/$(resource.data.sessionId)).data.status == 'CLOSED');
+      allow update: if storeAccess(storeId) && (false);
+    }
+    match /stores/{storeId}/sales_operations/{id} {
+      allow read,create: if storeAccess(storeId) && (can('pos_billing') && validOwnId(id));
+      allow update,delete: if storeAccess(storeId) && (false);
+    }
+    match /stores/{storeId}/sale_costs/{id} {
+      allow read: if storeAccess(storeId) && (can('products_view_cost'));
+      allow create: if storeAccess(storeId) && (can('pos_billing') && validOwnId(id) && getAfter(/databases/$(database)/documents/stores/$(myStoreId())/sales/$(id)).data.cashierUid == request.auth.uid);
+      allow update,delete: if storeAccess(storeId) && (false);
+    }
+    match /stores/{storeId}/inventory_costs/{id} { allow read,write: if storeAccess(storeId) && (false); }
+    match /stores/{storeId}/legacy_financials/{id} { allow read,create,update: if storeAccess(storeId) && (isOwner()); allow delete: if storeAccess(storeId) && (false); }
+    match /stores/{storeId}/stock_setup_audits/{id} { allow read: if storeAccess(storeId) && (isOwner()); allow write: if storeAccess(storeId) && (false); }
+    match /stores/{storeId}/spark_setup/{id} { allow read: if storeAccess(storeId) && (isActiveStaff()); allow create,update: if storeAccess(storeId) && (isOwner()); allow delete: if storeAccess(storeId) && (false); }
+    match /{document=**} { allow read,write: if false; }
+  }
+}

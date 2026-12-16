@@ -104,6 +104,16 @@ service cloud.firestore {
       return targetRole.get('permissions', []).hasOnly(callerRole.get('permissions', []));
     }
 
+    function roleHasAnyPermission(granted, requested) {
+      // Keep the rules consistent with the client role editor: POS billing
+      // includes the read-only product, selling-price, and package-MRP data a
+      // cashier needs to prepare and validate a sale. Older roles may store
+      // only the original pos_billing permission.
+      return granted.hasAny(requested)
+        || (granted.hasAny(['pos_billing'])
+          && requested.hasAny(['products_view','selling_price_view','mrp_view']));
+    }
+
     function profileHasAnyPerm(profile, perms) {
       // Use the store id already present in the verified user's profile. The
       // previous version called rolePath()/myStoreId() and checked exists()
@@ -115,7 +125,9 @@ service cloud.firestore {
         && ('roleId' in profile)
         && profile.get('storeId', '') is string
         && profile.get('storeId', '').size() > 0
-        && get(/databases/$(database)/documents/stores/$(profile.storeId)/roles/$(profile.roleId)).data.get('permissions', []).hasAny(perms));
+        && roleHasAnyPermission(
+          get(/databases/$(database)/documents/stores/$(profile.storeId)/roles/$(profile.roleId)).data.get('permissions', []),
+          perms));
     }
 
     function hasAnyPerm(perms) {
@@ -1786,7 +1798,7 @@ service cloud.firestore {
     function saleAmountAt(d,i) { return i >= d.productIds.size() ? 0 : d.lineByProduct[d.productIds[i]].totalPaise; }
     match /stores/{storeId}/sales/{id} {
       allow read: if storeAccess(storeId) && (can('selling_price_view') && (hasAnyPerm(['sales_view','reports_view','sales_returns']) || (can('pos_billing') && resource.data.cashierUid == request.auth.uid)));
-      allow create: if storeAccess(storeId) && ((isOwner() || (isActiveStaff() && myRole().permissions.hasAll(['pos_billing','selling_price_view']))) && validOwnId(id) && request.resource.data.id == id && request.resource.data.cashierUid == request.auth.uid
+      allow create: if storeAccess(storeId) && ((isOwner() || (isActiveStaff() && can('pos_billing') && can('selling_price_view'))) && validOwnId(id) && request.resource.data.id == id && request.resource.data.cashierUid == request.auth.uid
         && request.resource.data.productIds.size() > 0 && request.resource.data.productIds.size() <= 8
         && request.resource.data.lineByProduct.size() == request.resource.data.productIds.size()
         && request.resource.data.productIds.toSet().size() == request.resource.data.productIds.size()

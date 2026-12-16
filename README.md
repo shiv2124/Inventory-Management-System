@@ -118,7 +118,7 @@ The optional `firebase:login` and `firebase:deploy` commands publish Firestore c
 
 This is a Vite single-page app. Import the GitHub repository into Vercel, keep the build command as `npm run build`, and set the output directory to `dist`. `vercel.json` routes app paths back to `index.html` so React Router pages work after refresh.
 
-Add the following Environment Variables to the Vercel project for **Production, Preview, and Development**. Copy the values from your local `.env` without committing that file:
+Add the following Environment Variables to the Vercel project for **Production and Preview**. Local development reads these from `.env`; never commit that file:
 
 ```text
 VITE_FIREBASE_API_KEY
@@ -130,6 +130,8 @@ VITE_FIREBASE_APP_ID
 ```
 
 Redeploy after changing environment variables. Vite embeds `VITE_*` values into the browser bundle, so these are public Firebase client configuration, not server-side secrets. Firestore Security Rules and Firebase Authentication must protect the data. Never put service-account credentials, private API secrets, or email-provider secrets in a `VITE_*` variable.
+
+After deploying, add the production `vercel.app` hostname under Firebase Console → Authentication → Settings → Authorized domains if it is not already listed. Firebase Authentication will otherwise reject sign-ins from that host.
 
 Vercel hosts the frontend only. Firebase remains the database/auth service. The optional Firebase Cloud Functions in `functions/` must be deployed separately with Firebase CLI if you use those backend features; Vercel does not deploy them.
 
@@ -229,7 +231,7 @@ Sidebar/topbar visibility, `ProtectedPage`, individual buttons and business acti
 
 
 
-Firebase never executes the React `can()` function and does not trust a boolean sent by the browser. The Firebase SDK sends authenticated requests with the user's identity token. The deployed `firestore.rules` independently use `request.auth.uid`, the stored user profile and its role permissions to authorize the operation. The rules contain a separate server-side `can()` helper plus data/transition validations. React permission expansion is not automatically shared with the rules; the two policies must stay compatible.
+Firebase never executes the React `can()` function and does not trust a boolean sent by the browser. The Firebase SDK sends authenticated requests with the user's identity token. The deployed `firestore.rules` independently use `request.auth.uid`, the stored user profile and its role permissions to authorize the operation. The rules contain a separate server-side `can()` helper plus data/transition validations. POS Billing includes only the product, active selling-price, and package-MRP reads a cashier needs to complete checkout; it does not grant purchase-cost access. Other React permission prerequisites must stay compatible with the Rules policy.
 
 
 

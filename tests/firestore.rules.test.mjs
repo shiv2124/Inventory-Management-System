@@ -27,7 +27,7 @@ const {initializeApp:initializeAdmin,deleteApp:deleteAdmin}=requireBackend('fire
 const {getFirestore:getAdminFirestore}=requireBackend('firebase-admin/firestore');
 const adminApp=initializeAdmin({projectId},'rules-verification'),adminDb=getAdminFirestore(adminApp);
 function client(uid){const app=initializeApp({projectId,apiKey:'demo-only',appId:'demo-only'},uid);const db=getFirestore(app);connectFirestoreEmulator(db,hostname,Number(port),{mockUserToken:{sub:uid}});setTenantProfile({storeId});tenantDbs.add(db);clients.push({app,db});return db;}
-const owner=client('owner'),maker=client('maker'),checker=client('checker'),creator=client('creator'),margin=client('margin'),receiver=client('receiver'),financeReceiver=client('financeReceiver'),cashier=client('cashier'),inactive=client('inactive'),viewer=client('viewer'),manager=client('manager'),legacyDisabled=client('legacy-disabled');
+const owner=client('owner'),maker=client('maker'),checker=client('checker'),creator=client('creator'),margin=client('margin'),receiver=client('receiver'),financeReceiver=client('financeReceiver'),cashier=client('cashier'),posOnly=client('pos-only'),inactive=client('inactive'),viewer=client('viewer'),manager=client('manager'),legacyDisabled=client('legacy-disabled');
 const zeroProduct=id=>({id,name:`Test ${id}`,sku:`SKU-${id}`,barcode:'',brand:'Store Brand',categoryId:'root',departmentId:'root',subCategoryId:null,unit:'pcs',mrp:0,sellingPrice:0,stockQuantity:0,incomingQty:0,reorderLevel:10,preferredOrderQty:30,gstPercent:5,returnable:true,stockRotation:'FEFO',status:'ACTIVE',createdBy:'Creator',createdByUid:'creator',createdAt:'2026-12-09'});
 const denied=promise=>assert.rejects(promise,error=>error.code==='permission-denied');
 function value(v){if(v===null)return {nullValue:null};if(Array.isArray(v))return {arrayValue:{values:v.map(value)}};if(typeof v==='object')return {mapValue:{fields:Object.fromEntries(Object.entries(v).map(([k,v])=>[k,value(v)]))}};if(typeof v==='number')return Number.isInteger(v)?{integerValue:String(v)}:{doubleValue:v};if(typeof v==='boolean')return {booleanValue:v};return {stringValue:v};}
@@ -40,6 +40,7 @@ before(async()=>{
   const catalog=['products_propose','products_view','categories_propose','categories_view','subcategories_propose','subcategories_view','brands_propose','brands_view'];
   const roles={owner:[],maker:catalog,checker:['products_approve','products_view','categories_approve','categories_view','subcategories_approve','subcategories_view','brands_approve','brands_view','approve_staff','approve_roles'],creator:['products_create','products_edit','products_view','categories_create','categories_edit','categories_view','subcategories_create','subcategories_view','brands_create','brands_edit','brands_view','suppliers_manage','pr_create','pr_view','stock_adjust'],margin:['margin_manage','products_view','categories_view','subcategories_view'],receiver:['grn_create','grn_view','mrp_view','mrp_record'],financeReceiver:['grn_create','grn_view','mrp_view','mrp_record','products_view_cost','selling_price_view','margin_view'],cashier:['pos_billing','selling_price_view'],inactive:['products_view'],viewer:['products_view']};
   for(const [uid,permissions]of Object.entries(roles)){const roleId=uid==='owner'?'role_admin':`role_${uid}`;await seed(`roles/${roleId}`,{name:uid,permissions});await seed(`users/${uid}`,{name:uid,email:`${uid}@example.com`,roleId,isActive:uid!=='inactive',status:'ACTIVE'});}
+  await seed('roles/role_pos-only',{name:'POS only',permissions:['pos_billing']});await seed('users/pos-only',{name:'POS only',email:'pos-only@example.com',roleId:'role_pos-only',isActive:true,status:'ACTIVE'});
   for(const [uid,permissions]of [['manager',['roles_manage','users_manage','approve_staff','products_view']],['buyer',['po_create','products_view_cost','purchases_view']],['pricer',['pricing_request','selling_price_view','products_view']]]){await seed(`roles/role_${uid}`,{name:uid,permissions});await seed(`users/${uid}`,{name:uid,email:`${uid}@example.com`,roleId:`role_${uid}`,isActive:true,status:'ACTIVE'});}
   await seed('users/legacy-disabled',{name:'Disabled',roleId:'role_margin',isActive:false,'isActive ':true,status:'ACTIVE'});
   const profiles=await adminDb.collection('users').get();
@@ -62,6 +63,7 @@ test('restricted catalog user cannot download legacy financial product documents
 test('inactive staff cannot read product or margin data',async()=>{await denied(getDoc(doc(inactive,'products','public')));await denied(getDocs(collection(inactive,'margin_policies')));});
 test('margin-only role reads policy but cannot directly write policy, price or catalog',async()=>{await getDocs(collection(margin,'margin_policies'));await denied(setDoc(doc(margin,'margin_policies','store'),{minimum:0}));await denied(setDoc(doc(margin,'retail_prices','public'),{pricePaise:1}));await denied(setDoc(doc(margin,'categories','unauthorized'),{name:'Forbidden',status:'ACTIVE'}));});
 test('POS cashier can read margin rules needed at checkout but cannot change them',async()=>{await getDocs(collection(cashier,'margin_policies'));await denied(setDoc(doc(cashier,'margin_policies','store'),{minimum:0,updatedBy:'cashier',updatedAt:'2026-12-16'}));});
+test('legacy POS-only role receives the read-only prerequisites required to sell',async()=>{assert.equal((await getDoc(doc(posOnly,'retail_prices','public'))).data().pricePaise,4500);await getDocs(collection(posOnly,'margin_policies'));});
 test('catalog permission does not grant policy/retail/cost visibility',async()=>{await denied(getDocs(collection(creator,'margin_policies')));await denied(getDocs(collection(creator,'retail_prices')));await denied(getDocs(collection(creator,'product_costs')));});
 test('creator creates category, subcategory, brand and zero-price product through actual uniqueness service',async()=>{
   for(const [name,data]of [['categories',{id:'made-root',name:'Made Root',parentId:null,status:'ACTIVE',createdByUid:'creator'}],['categories',{id:'made-sub',name:'Made Sub',parentId:'made-root',status:'ACTIVE',createdByUid:'creator'}],['brands',{id:'made-brand',name:'Made Brand',origin:'India',status:'ACTIVE',createdByUid:'creator'}]])await commitUnique(creator,name,data,[{collectionName:name,id:data.id,data}],false);
@@ -140,12 +142,12 @@ test('actual Firestore gateway runs PR → PO → GRN → pricing → checkout w
   const projected=await handleInventoryAction(tenantDatabase(adminDb,storeId),'receiver',{action:'receivingData'});assert.ok(!JSON.stringify(projected).includes('unitCost'));assert.ok(!JSON.stringify(projected).includes('purchasePrice'));
   const batches=await handleInventoryAction(tenantDatabase(adminDb,storeId),'owner',{action:'stock',productId:'public'});assert.equal(batches.summary.physical,20);assert.equal(batches.summary.pending,20);assert.equal(batches.groups.length,2);
   await checkerGateway({action:'setPrice',productId:'public',price:48,expectedVersion:1});
-  const cashierGateway=createSparkGateway(cashier,()=>'cashier');
+  const cashierGateway=createSparkGateway(posOnly,()=>'pos-only');
   await cashierGateway({action:'openRegister',operationId:'pilot-open',openingPaise:50000,registerName:'Pilot'},'sales');
   const sale=await cashierGateway({action:'checkout',operationId:'pilot-sale',lines:[{productId:'public',quantity:12,expectedPricePaise:4800,unitPricePaise:4800,discountPaise:0}],payment:{cashPaise:57600,cashTenderedPaise:60000}},'sales');
   assert.equal(sale.sale.totalPaise,57600);assert.deepEqual(sale.sale.lines[0].batchAllocations.map(a=>a.quantity),[10,2]);
   assert.equal((await adminDb.doc(`stores/${storeId}/products/public`).get()).data().stockQuantity,8);assert.equal((await adminDb.doc(`stores/${storeId}/products/stocked`).get()).data().stockQuantity,23);
-  assert.equal((await getDoc(doc(cashier,'sales',sale.saleId))).data().totalPaise,57600);await denied(getDoc(doc(cashier,'sale_costs',sale.saleId)));
+  assert.equal((await getDoc(doc(posOnly,'sales',sale.saleId))).data().totalPaise,57600);await denied(getDoc(doc(posOnly,'sale_costs',sale.saleId)));
 });
 test('role permission edits still require a separate checker and approval pointer',async()=>{
   const ticket={id:'role-edit-ticket',type:'ROLE_EDIT',title:'Role edit',itemData:{roleId:'role-approved',name:'Basic reader',description:'Updated',permissions:['products_view','brands_view'],oldPermissions:['products_view']},submittedByUid:'manager',status:'PENDING'};await setDoc(doc(manager,'approvals',ticket.id),ticket);
@@ -156,7 +158,7 @@ test('stock adjustment transaction still updates quantity and ledger',async()=>{
   assert.equal((await getDoc(doc(creator,'products','stocked'))).data().stockQuantity,24);
 });
 test('sales and held bills cannot expose retail prices without explicit visibility permission',async()=>{
-  await seed('users/no-price',{name:'No price',roleId:'role_no-price',isActive:true});await seed('roles/role_no-price',{name:'No price',permissions:['sales_view','reports_view','pos_billing']});await seed('held_carts/no-price',{cashierUid:'no-price',lines:[{unitPricePaise:4500}]});
+  await seed('users/no-price',{name:'No price',roleId:'role_no-price',isActive:true});await seed('roles/role_no-price',{name:'No price',permissions:['products_view']});await seed('held_carts/no-price',{cashierUid:'no-price',lines:[{unitPricePaise:4500}]});
   const db=client('no-price');await denied(getDocs(collection(db,'sales')));await denied(getDoc(doc(db,'held_carts','no-price')));
 });
 

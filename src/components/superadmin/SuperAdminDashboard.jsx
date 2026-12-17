@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { collection, onSnapshot } from 'firebase/firestore';
 import { db } from '../../config/firebase';
 import { useAuth } from '../../context/AuthContext';
 import Icon from '../ui/Icon';
+import BrandLogo from '../ui/BrandLogo';
 import '../../styles/superadmin.css';
 
 function formatDate(value) {
@@ -33,6 +34,25 @@ export default function SuperAdminDashboard({ currentUser, onLogout }) {
   const [notes, setNotes] = useState('');
   const [temporaryPassword, setTemporaryPassword] = useState('');
   const [saving, setSaving] = useState(false);
+  const [sidebarCompact, setSidebarCompact] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const profileRef = useRef(null);
+
+  useEffect(() => {
+    if (!profileOpen) return undefined;
+    function closeOutside(event) {
+      if (!profileRef.current?.contains(event.target)) setProfileOpen(false);
+    }
+    function closeOnEscape(event) {
+      if (event.key === 'Escape') setProfileOpen(false);
+    }
+    document.addEventListener('pointerdown', closeOutside);
+    window.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.removeEventListener('pointerdown', closeOutside);
+      window.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [profileOpen]);
 
   useEffect(() => {
     let storesLoaded = false;
@@ -98,25 +118,42 @@ export default function SuperAdminDashboard({ currentUser, onLogout }) {
   }
 
   return (
-    <div className="sa-shell">
+    <div className={`sa-shell${sidebarCompact ? ' sa-shell-compact' : ''}`}>
       <aside className="sa-sidebar">
-        <div className="sa-brand"><span className="sa-brand-mark"><Icon name="layers" /></span><span><strong>PulseStore</strong><small>PLATFORM CONSOLE</small></span></div>
+        <div className="sa-brand"><BrandLogo compact /><span className="sa-brand-copy"><strong><span>Pulse</span>Store</strong><small>PLATFORM CONSOLE</small></span></div>
         <div className="sa-side-label">WORKSPACE</div>
         <nav className="sa-nav" aria-label="Platform navigation">
-          <a className="is-current" href="#overview"><Icon name="grid" />Overview</a>
-          <a href="#clients"><Icon name="building" />Store accounts<span>{stores.length}</span></a>
-          <a href="#onboarding"><Icon name="user-plus" />Add a store</a>
+          <a className="is-current" href="#overview" title={sidebarCompact ? 'Overview' : undefined}><Icon name="grid" /><span>Overview</span></a>
+          <a href="#clients" title={sidebarCompact ? 'Store accounts' : undefined}><Icon name="building" /><span>Store accounts</span><small>{stores.length}</small></a>
+          <a href="#onboarding" title={sidebarCompact ? 'Add a store' : undefined}><Icon name="user-plus" /><span>Add a store</span></a>
         </nav>
         <div className="sa-sidebar-footer"><span className="sa-secure-icon"><Icon name="shield" /></span><div><strong>Tenant data is isolated</strong><small>Platform view contains account metadata only.</small></div></div>
       </aside>
 
       <div className="sa-content">
         <header className="sa-topbar">
-          <div className="sa-breadcrumb"><span>Platform</span><b>/</b><strong>Overview</strong></div>
-          <div className="sa-session"><span className="sa-live-dot" />Platform access <span className="sa-session-divider" />
-            <span className="sa-avatar">{initials(currentUser?.name || currentUser?.email || 'Admin')}</span>
-            <span className="sa-session-name">{currentUser?.name || currentUser?.email}</span>
-            <button type="button" className="sa-signout" onClick={onLogout} aria-label="Sign out" title="Sign out"><Icon name="logout" /></button>
+          <div className="sa-topbar-left">
+            <button type="button" className="sa-sidebar-toggle" onClick={() => setSidebarCompact(value => !value)} aria-label={sidebarCompact ? 'Expand sidebar' : 'Collapse sidebar'} title={sidebarCompact ? 'Expand sidebar' : 'Collapse sidebar'}>
+              <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="3" width="15" height="14" rx="2" /><path d="M7 3v14M10 7h4M10 10h4M10 13h4" /></svg>
+            </button>
+            <div className="sa-breadcrumb"><span>Platform</span><b>›</b><strong>Overview</strong></div>
+          </div>
+          <div className="sa-session">
+            <span className="sa-live-dot" /><span className="sa-platform-label">Platform access</span><span className="sa-session-divider" />
+            <div className="sa-profile" ref={profileRef}>
+              <button type="button" className="sa-profile-trigger" aria-expanded={profileOpen} aria-controls="sa-profile-menu" onClick={() => setProfileOpen(value => !value)}>
+                <span className="sa-avatar">{initials(currentUser?.name || currentUser?.email || 'Admin')}</span>
+                <span className="sa-session-copy"><strong>{currentUser?.name || currentUser?.email}</strong><small>Super Admin</small></span>
+                <span className="sa-chevron" aria-hidden="true" />
+              </button>
+              {profileOpen && <div className="sa-profile-menu" id="sa-profile-menu" role="menu">
+                <strong>{currentUser?.name || 'Platform administrator'}</strong>
+                <span>{currentUser?.email}</span>
+                <small>Super Admin · Platform console</small>
+                <div />
+                <button type="button" role="menuitem" onClick={() => { setProfileOpen(false); onLogout?.(); }}><Icon name="logout" />Logout</button>
+              </div>}
+            </div>
           </div>
         </header>
 

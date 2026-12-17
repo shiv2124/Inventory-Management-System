@@ -1,6 +1,6 @@
 import { collection as firestoreCollection, doc as firestoreDoc } from 'firebase/firestore';
 
-const GLOBAL_COLLECTIONS = new Set(['users', 'stores', 'store_memberships']);
+const GLOBAL_COLLECTIONS = new Set(['users', 'stores', 'store_accounts', 'store_memberships']);
 let activeStoreId = null;
 
 export function setTenantProfile(profile) {

@@ -40,6 +40,7 @@ const CustomSelect = forwardRef(function CustomSelect(
     ariaLabel,
     typeahead = false,
     triggerClassName = '',
+    menuClassName = '',
     triggerId,
     required = false,
     onFocus,
@@ -272,7 +273,7 @@ const CustomSelect = forwardRef(function CustomSelect(
     setIsOpen(false); setQuery(''); onBlur?.(event);
   }
 
-  const menu = isOpen && <div ref={listRef} id={listId} role="listbox" aria-multiselectable={multiple || undefined} className={`dropdown-menu ${menuPlacement === 'floating' ? '' : 'relative mt-1'}`}
+  const menu = isOpen && <div ref={listRef} id={listId} role="listbox" aria-multiselectable={multiple || undefined} className={`dropdown-menu ${menuClassName} ${menuPlacement === 'floating' ? '' : 'relative mt-1'}`}
     style={menuPlacement === 'floating' ? { position: 'fixed', left: 0, top: 0, zIndex: 100, ...menuStyle, visibility: menuStyle ? 'visible' : 'hidden' } : undefined}>
     {visibleOptions.length === 0 && <div className="px-3 py-2 text-slate-400 italic">{query ? 'No matching options' : 'No options available'}</div>}
     {visibleOptions.map((opt, idx) => <button key={String(opt.value)} type="button" role="option" id={`${listId}-option-${idx}`}

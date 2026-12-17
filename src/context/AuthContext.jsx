@@ -492,7 +492,7 @@ export function AuthProvider({ children }) {
     const passwordCheck = validatePassword(temporaryPassword);
     if (cleanStoreName.length < 2 || cleanStoreName.length > 100) return { success: false, message: 'Store name must contain 2 to 100 characters.' };
     if (cleanAdminName.length < 2 || cleanAdminName.length > 60) return { success: false, message: 'Store Admin name must contain 2 to 60 characters.' };
-    if (!Number.isFinite(minimumMargin) || minimumMargin < 0 || minimumMargin >= 100 || Math.abs(minimumMargin * 100 - Math.round(minimumMargin * 100)) > 0.00001) return { success: false, message: 'Enter a required store minimum margin from 0 to less than 100%, with up to two decimal places.' };
+    if (!Number.isFinite(minimumMargin) || minimumMargin <= 0 || minimumMargin >= 100 || Math.abs(minimumMargin * 100 - Math.round(minimumMargin * 100)) > 0.00001) return { success: false, message: 'Enter a required store minimum margin greater than 0 and less than 100%, with up to two decimal places.' };
     const phoneDigits = phone.replace(/\D/g, '');
     if ((phone && (phone.length > 30 || phoneDigits.length < 7 || phoneDigits.length > 15)) || cleanBusinessType.length > 60 || cleanNotes.length > 500) return { success: false, message: 'Enter a phone number containing 7 to 15 digits, and keep business type and notes within their allowed lengths.' };
     if (!emailCheck.isValid || !passwordCheck.isValid) return { success: false, message: !emailCheck.isValid ? emailCheck.message : passwordCheck.message };
@@ -534,6 +534,7 @@ export function AuthProvider({ children }) {
         contactEmail: email,
         contactPhone: phone,
         businessType: cleanBusinessType,
+        shopProfile: { legalName: '', email, phone, address: '', gstin: '' },
         onboardingStatus: 'IN_PROGRESS',
         notes: cleanNotes,
         createdAt: timestamp,

@@ -1,8 +1,8 @@
 import { pageNumbers } from '../../utils/listPagination';
 import ListSelect from './ListSelect';
 
-export function SortSelect({ list, label = 'Sort by' }) {
-  return <label className="list-sort"><span>{label}</span><ListSelect value={list.sort} onChange={event => list.setSort(event.target.value)}>
+export function SortSelect({ list, label = 'Sort by', menuClassName = '' }) {
+  return <label className="list-sort"><span>{label}</span><ListSelect menuClassName={menuClassName} value={list.sort} onChange={event => list.setSort(event.target.value)}>
     {list.sortOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
   </ListSelect></label>;
 }

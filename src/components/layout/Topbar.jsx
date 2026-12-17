@@ -258,7 +258,7 @@ export default function Topbar({ onQuickAction, isSidebarCompact = false, onTogg
 
         {/* User Profile & Exit */}
         <div ref={profileRef} className="relative">
-          <button type="button" aria-expanded={isProfileOpen} aria-controls="profile-details" aria-label="Open account details" onClick={() => { setIsMenuOpen(false); setIsProfileOpen(prev => !prev); }} className="flex items-center gap-2.5 rounded-lg px-2 py-1 hover:bg-slate-50 cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-600">
+          <button type="button" aria-expanded={isProfileOpen} aria-controls="profile-details" aria-label="Open account details" onClick={() => { setIsMenuOpen(false); setIsProfileOpen(prev => !prev); }} className={`flex items-center gap-2.5 rounded-lg px-2 py-1 cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-600 transition-colors ${isProfileOpen ? 'bg-slate-50' : 'hover:bg-slate-50'}`}>
           <div className="w-7 h-7 rounded-full bg-blue-50 border border-blue-200 text-blue-700 font-bold flex items-center justify-center text-xs">
             {currentUser?.name ? currentUser.name.charAt(0).toUpperCase() : 'A'}
           </div>
@@ -266,6 +266,7 @@ export default function Topbar({ onQuickAction, isSidebarCompact = false, onTogg
             <p className="font-semibold text-slate-900">{currentUser?.name}</p>
             <p className="text-[10px] text-slate-500 font-medium">{userRoleName}</p>
           </div>
+          <svg className={`w-3 h-3 text-slate-500 transition-transform ${isProfileOpen ? 'rotate-180' : ''}`} fill="none" viewBox="0 0 20 20" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="m5 7.5 5 5 5-5" strokeLinecap="round" strokeLinejoin="round" /></svg>
           </button>
           {isProfileOpen && (
             <div id="profile-details" className="menu-panel absolute right-0 top-full mt-3 w-72 max-w-[calc(100vw-2rem)] z-50 p-4 text-xs">
@@ -275,7 +276,7 @@ export default function Topbar({ onQuickAction, isSidebarCompact = false, onTogg
               <p className="text-slate-500 mt-1 break-words">{shop.name}</p>
               <div className="border-t border-slate-100 mt-4 pt-2 space-y-1">
                 {isAdmin && <button type="button" onClick={() => { setIsProfileOpen(false); navigate('/settings'); }} className="menu-item"><Icon name="settings" />{" Shop Settings"}</button>}
-                <button type="button" onClick={() => { setIsProfileOpen(false); logout(); }} className="menu-item text-rose-600 hover:bg-rose-50">Logout</button>
+                <button type="button" onClick={() => { setIsProfileOpen(false); logout(); }} className="menu-item text-rose-600 hover:bg-rose-50"><Icon name="logout" /><span>Logout</span></button>
               </div>
             </div>
           )}

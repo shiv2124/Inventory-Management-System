@@ -1,12 +1,28 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { collection, onSnapshot } from 'firebase/firestore';
+import { collection, doc, onSnapshot } from 'firebase/firestore';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { db } from '../../config/firebase';
 import { useAuth } from '../../context/AuthContext';
 import Icon from '../ui/Icon';
 import BrandLogo from '../ui/BrandLogo';
-import { validateEmail } from '../../utils/validation';
+import { validateEmail, validatePassword } from '../../utils/validation';
+import { COUNTRY_PHONE_CODES } from '../../data/countryPhoneCodes';
+import { CountryCodePicker } from '../purchases/AddSupplierModal';
+import Input from '../ui/Input';
+import NumberInput from '../ui/NumberInput';
+import SearchInput from '../ui/SearchInput';
+import FilterSelect from '../ui/FilterSelect';
+import Pagination, { SortSelect } from '../ui/Pagination';
+import usePaginatedList from '../../hooks/usePaginatedList';
+import ModalPortal from '../ui/ModalPortal';
 import '../../styles/superadmin.css';
+
+const ACCOUNT_SORTS = [
+  { value: 'name-asc', label: 'Name A–Z', field: 'name' },
+  { value: 'name-desc', label: 'Name Z–A', field: 'name', direction: 'desc' },
+  { value: 'newest', label: 'Newest first', field: 'createdAt', type: 'date', direction: 'desc' },
+  { value: 'oldest', label: 'Oldest first', field: 'createdAt', type: 'date' },
+];
 
 function formatDate(value) {
   if (!value) return '—';
@@ -16,6 +32,10 @@ function formatDate(value) {
 
 function initials(value = '') {
   return value.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join('').toUpperCase() || 'S';
+}
+
+function DetailItem({ label, value }) {
+  return <div className="sa-detail-item"><span>{label}</span><strong>{value || 'Not provided'}</strong></div>;
 }
 
 export default function SuperAdminDashboard({ currentUser, onLogout }) {
@@ -29,10 +49,13 @@ export default function SuperAdminDashboard({ currentUser, onLogout }) {
   const [notice, setNotice] = useState('');
   const [queryText, setQueryText] = useState('');
   const [storeFilter, setStoreFilter] = useState('ALL');
+  const [fieldErrors, setFieldErrors] = useState({});
   const [storeName, setStoreName] = useState('');
   const [adminName, setAdminName] = useState('');
   const [adminEmail, setAdminEmail] = useState('');
-  const [adminPhone, setAdminPhone] = useState('');
+  const [phoneIso, setPhoneIso] = useState('IN');
+  const [phoneCountry, setPhoneCountry] = useState('+91');
+  const [phoneDigits, setPhoneDigits] = useState('');
   const [businessType, setBusinessType] = useState('');
   const [storeMargin, setStoreMargin] = useState('');
   const [notes, setNotes] = useState('');
@@ -44,9 +67,16 @@ export default function SuperAdminDashboard({ currentUser, onLogout }) {
     return Number.isFinite(stored) && stored >= 200 && stored <= 320 ? stored : 240;
   });
   const [isResizing, setIsResizing] = useState(false);
+  const [selectedStoreId, setSelectedStoreId] = useState(null);
+  const [storeMargins, setStoreMargins] = useState({});
   const [profileOpen, setProfileOpen] = useState(false);
   const profileRef = useRef(null);
   const route = location.pathname === '/platform/accounts' ? 'accounts' : location.pathname === '/platform/onboarding' ? 'onboarding' : 'overview';
+  const selectedCountry = COUNTRY_PHONE_CODES.find(country => country.iso === phoneIso && country.code === phoneCountry) || COUNTRY_PHONE_CODES[0];
+  const selectedStore = stores.find(store => store.id === selectedStoreId);
+  const selectedStoreAccount = selectedStore ? accounts[selectedStore.id] || {} : {};
+  const selectedShopProfile = selectedStoreAccount.shopProfile || {};
+  const selectedMinimumMargin = selectedStore ? (storeMargins[selectedStore.id] ?? selectedStore.initialMinimumMargin) : null;
 
   useEffect(() => {
     if (!location.pathname.startsWith('/platform')) navigate('/platform/overview', { replace: true });
@@ -100,6 +130,13 @@ export default function SuperAdminDashboard({ currentUser, onLogout }) {
   }, [profileOpen]);
 
   useEffect(() => {
+    if (!selectedStoreId) return undefined;
+    function closeOnEscape(event) { if (event.key === 'Escape') setSelectedStoreId(null); }
+    window.addEventListener('keydown', closeOnEscape);
+    return () => window.removeEventListener('keydown', closeOnEscape);
+  }, [selectedStoreId]);
+
+  useEffect(() => {
     let storesLoaded = false;
     let accountsLoaded = false;
     let membershipsLoaded = false;
@@ -124,6 +161,13 @@ export default function SuperAdminDashboard({ currentUser, onLogout }) {
     return () => stops.forEach(stop => stop());
   }, []);
 
+  useEffect(() => {
+    const stops = stores.map(store => onSnapshot(doc(db, 'stores', store.id, 'margin_policies', 'store'), snapshot => {
+      setStoreMargins(previous => ({ ...previous, [store.id]: snapshot.exists() ? snapshot.data().minimum : null }));
+    }, () => {}));
+    return () => stops.forEach(stop => stop());
+  }, [stores]);
+
   const counts = useMemo(() => memberships.reduce((result, membership) => {
     if (membership.isActive === true && membership.storeId) result[membership.storeId] = (result[membership.storeId] || 0) + 1;
     return result;
@@ -134,28 +178,59 @@ export default function SuperAdminDashboard({ currentUser, onLogout }) {
   const onboarding = stores.filter(store => (accounts[store.id]?.onboardingStatus || 'IN_PROGRESS') !== 'ONBOARDED').length;
   const filteredStores = useMemo(() => stores.filter(store => {
     const account = accounts[store.id] || {};
-    const search = `${store.name || ''} ${account.contactName || ''} ${account.contactEmail || ''} ${account.businessType || ''}`.toLowerCase();
+    const search = `${store.name || ''} ${account.contactName || ''} ${account.contactEmail || ''} ${account.businessType || ''} ${account.shopProfile?.legalName || ''}`.toLowerCase();
     const status = store.status || 'ACTIVE';
     return search.includes(queryText.trim().toLowerCase())
       && (storeFilter === 'ALL' || (storeFilter === 'ACTIVE' ? status === 'ACTIVE' : status === 'PAUSED'));
-  }).sort((a, b) => (a.name || '').localeCompare(b.name || '')), [stores, accounts, queryText, storeFilter]);
+  }), [stores, accounts, queryText, storeFilter]);
+  const accountList = usePaginatedList(filteredStores, { resetKey: JSON.stringify([queryText, storeFilter]), sortOptions: ACCOUNT_SORTS, defaultPageSize: 10 });
+
+  function validateOnboardingField(field, value) {
+    const text = String(value ?? '').trim();
+    if (field === 'storeName') return !text ? 'Store name is required.' : text.length < 2 ? 'Enter at least 2 characters.' : text.length > 100 ? 'Maximum 100 characters allowed.' : '';
+    if (field === 'businessType') return text.length > 60 ? 'Maximum 60 characters allowed.' : '';
+    if (field === 'storeMargin') return !text ? 'Store minimum margin is required.' : !/^\d{1,2}(\.\d{1,2})?$/.test(text) || Number(text) <= 0 || Number(text) >= 100 ? 'Enter a margin greater than 0 and less than 100, with up to 2 decimal places.' : '';
+    if (field === 'adminName') return !text ? 'Contact name is required.' : text.length < 2 ? 'Enter at least 2 characters.' : text.length > 60 ? 'Maximum 60 characters allowed.' : '';
+    if (field === 'adminEmail') return validateEmail(text).message;
+    if (field === 'adminPhone') return phoneDigits && (phoneDigits.length < selectedCountry.min || phoneDigits.length > selectedCountry.max) ? `Enter ${selectedCountry.min === selectedCountry.max ? selectedCountry.min : `${selectedCountry.min}–${selectedCountry.max}`} digits for ${selectedCountry.name}.` : '';
+    if (field === 'temporaryPassword') {
+      const result = validatePassword(value);
+      return result.isValid ? '' : result.message;
+    }
+    if (field === 'notes') return text.length > 500 ? 'Maximum 500 characters allowed.' : '';
+    return '';
+  }
+
+  function updateField(field, value, setter) {
+    setter(value);
+    setFieldErrors(previous => ({ ...previous, [field]: '' }));
+    setError('');
+  }
+
+  function validateOnboardingForm() {
+    const errors = {
+      storeName: validateOnboardingField('storeName', storeName),
+      businessType: validateOnboardingField('businessType', businessType),
+      storeMargin: validateOnboardingField('storeMargin', storeMargin),
+      adminName: validateOnboardingField('adminName', adminName),
+      adminEmail: validateOnboardingField('adminEmail', adminEmail),
+      adminPhone: validateOnboardingField('adminPhone', phoneDigits),
+      temporaryPassword: validateOnboardingField('temporaryPassword', temporaryPassword),
+      notes: validateOnboardingField('notes', notes),
+    };
+    setFieldErrors(errors);
+    return !Object.values(errors).some(Boolean);
+  }
 
   async function handleCreateStore(event) {
     event.preventDefault();
-    const emailValidation = validateEmail(adminEmail.trim());
-    if (!emailValidation.isValid) {
-      setError(emailValidation.message);
-      return;
-    }
-    const phoneDigits = adminPhone.replace(/\D/g, '');
-    if (adminPhone && (phoneDigits.length < 7 || phoneDigits.length > 15)) {
-      setError('Enter a phone number containing 7 to 15 digits, including country code if applicable.');
-      return;
-    }
+    setError('');
+    if (!validateOnboardingForm()) return;
     setSaving(true);
     setError('');
     setNotice('');
-    const result = await createStore({ storeName, adminName, adminEmail, adminPhone, businessType, notes, temporaryPassword, storeMargin });
+    const internationalPhone = phoneDigits ? `${phoneCountry} ${phoneDigits}` : '';
+    const result = await createStore({ storeName, adminName, adminEmail, adminPhone: internationalPhone, businessType, notes, temporaryPassword, storeMargin });
     setSaving(false);
     if (!result.success) {
       setError(result.message);
@@ -165,11 +240,14 @@ export default function SuperAdminDashboard({ currentUser, onLogout }) {
     setStoreName('');
     setAdminName('');
     setAdminEmail('');
-    setAdminPhone('');
+    setPhoneIso('IN');
+    setPhoneCountry('+91');
+    setPhoneDigits('');
     setBusinessType('');
     setStoreMargin('');
     setNotes('');
     setTemporaryPassword('');
+    setFieldErrors({});
   }
 
   return (
@@ -240,14 +318,14 @@ export default function SuperAdminDashboard({ currentUser, onLogout }) {
           </section>}
           {route === 'accounts' && <section className="sa-panel sa-accounts-panel">
               <div className="sa-panel-heading"><div><div className="sa-heading-line"><h2>Store accounts</h2><span className="sa-count-pill">{filteredStores.length}</span></div><p>Customer directory and account health</p></div><button type="button" className="sa-icon-button" title="Refresh is automatic" aria-label="Live account list"><Icon name="history" /></button></div>
-              {route === 'accounts' && <div className="sa-table-tools"><label className="sa-search"><Icon name="search" /><input value={queryText} onChange={event => setQueryText(event.target.value)} placeholder="Search stores or contacts" aria-label="Search store accounts" /></label><select value={storeFilter} onChange={event => setStoreFilter(event.target.value)} aria-label="Filter accounts by status"><option value="ALL">All statuses</option><option value="ACTIVE">Active</option><option value="PAUSED">Paused</option></select></div>}
-              {filteredStores.length === 0 ? <div className="sa-empty"><span><Icon name="building" /></span><strong>{stores.length ? 'No matching accounts' : 'No store accounts yet'}</strong><p>{stores.length ? 'Try changing your search or status filter.' : 'Add your first customer account to start tracking onboarding and usage.'}</p>{!stores.length && <button type="button" onClick={() => navigate('/platform/onboarding')} className="sa-primary-button"><Icon name="plus" /> Add first store</button>}</div> : (
-                <div className="sa-table-wrap"><table className="sa-table"><thead><tr><th>STORE / CONTACT</th><th>STATUS</th><th>ACTIVE USERS</th><th>ONBOARDING</th><th>CREATED</th></tr></thead><tbody>{filteredStores.map(store => {
+              {route === 'accounts' && <div className="sa-table-tools"><SearchInput className="sa-search" label="Search store accounts" placeholder="Search stores or contacts..." value={queryText} onChange={event => setQueryText(event.target.value)} onClear={() => setQueryText('')} /><FilterSelect menuClassName="sa-dropdown-menu" label="Filter accounts by status" value={storeFilter} onChange={setStoreFilter} options={[{ value: 'ALL', label: 'All statuses' }, { value: 'ACTIVE', label: 'Active' }, { value: 'PAUSED', label: 'Paused' }]} /><SortSelect menuClassName="sa-dropdown-menu" list={accountList} /></div>}
+              {accountList.total === 0 ? <div className="sa-empty"><span><Icon name="building" /></span><strong>{stores.length ? 'No matching accounts' : 'No store accounts yet'}</strong><p>{stores.length ? 'Try changing your search or status filter.' : 'Add your first customer account to start tracking onboarding and usage.'}</p>{!stores.length && <button type="button" onClick={() => navigate('/platform/onboarding')} className="sa-primary-button"><Icon name="plus" /> Add first store</button>}</div> : (
+                <div className="sa-table-wrap"><table className="sa-table"><thead><tr><th>STORE / CONTACT</th><th>STATUS</th><th>ACTIVE USERS</th><th>ONBOARDING</th><th>CREATED</th></tr></thead><tbody>{accountList.items.map(store => {
                   const account = accounts[store.id] || {};
                   const status = store.status || 'ACTIVE';
                   const onboarded = account.onboardingStatus === 'ONBOARDED';
                   return <tr key={store.id}>
-                    <td><div className="sa-store-cell"><span className="sa-store-avatar">{initials(store.name)}</span><div><strong>{store.name || store.id}</strong><small>{account.contactName || 'Contact not added'}{account.businessType ? ` · ${account.businessType}` : ''}</small>{account.contactEmail && <small className="sa-contact-email">{account.contactEmail}{account.contactPhone ? ` · ${account.contactPhone}` : ''}</small>}</div></div></td>
+                    <td><button type="button" className="sa-store-open" onClick={() => setSelectedStoreId(store.id)} aria-label={`Open details for ${store.name || store.id}`}><span className="sa-store-cell"><span className="sa-store-avatar">{initials(store.name)}</span><span><strong>{store.name || store.id}</strong><small>{account.contactName || 'Contact not added'}{account.businessType ? ` · ${account.businessType}` : ''}</small><small className="sa-contact-email">{account.shopProfile?.email ?? account.contactEmail ?? 'Email not configured'}{(account.shopProfile?.phone ?? account.contactPhone) ? ` · ${account.shopProfile?.phone ?? account.contactPhone}` : ''}</small></span></span></button></td>
                     <td><span className={`sa-status ${status === 'ACTIVE' ? 'active' : 'paused'}`}><i />{status === 'ACTIVE' ? 'Active' : 'Paused'}</span></td>
                     <td><span className="sa-users-number">{counts[store.id] || 0}</span><small className="sa-cell-caption">seat{counts[store.id] === 1 ? '' : 's'}</small></td>
                     <td><span className={`sa-onboarding ${onboarded ? 'complete' : 'pending'}`}><Icon name={onboarded ? 'check-circle' : 'clock'} />{onboarded ? 'Complete' : 'In progress'}</span></td>
@@ -255,28 +333,41 @@ export default function SuperAdminDashboard({ currentUser, onLogout }) {
                   </tr>;
                 })}</tbody></table></div>
               )}
-              {route === 'accounts' && <div className="sa-panel-footnote"><Icon name="lock" />Contact details and internal notes are visible only to platform administration.</div>}
+              {route === 'accounts' && <><Pagination list={accountList} label="stores" /><div className="sa-panel-footnote"><Icon name="lock" />Contact details and internal notes are visible only to platform administration.</div></>}
           </section>}
 
           {route === 'onboarding' && <section className="sa-panel sa-onboard-panel">
               <div className="sa-panel-heading"><div><div className="sa-heading-line"><span className="sa-form-icon"><Icon name="user-plus" /></span><h2>Onboard a store</h2></div><p>Create a customer account and its first Store Admin login.</p></div></div>
-              <form onSubmit={handleCreateStore} className="sa-form">
+              <form onSubmit={handleCreateStore} noValidate className="sa-form">
                 <div className="sa-form-section"><span>01</span><div><strong>Business details</strong><small>Customer account information</small></div></div>
-                <label>Store or business name<input required minLength={2} maxLength={100} value={storeName} onChange={event => setStoreName(event.target.value)} placeholder="e.g. Greenfield Market" /><small className="sa-help">2 to 100 characters.</small></label>
-                <label>Business type <span className="sa-optional">Optional</span><input maxLength={60} value={businessType} onChange={event => setBusinessType(event.target.value)} placeholder="Grocery, pharmacy, retail…" /></label>
-                <label>Store minimum margin (%)<input required type="number" min="0" max="99.99" step="0.01" value={storeMargin} onChange={event => setStoreMargin(event.target.value)} placeholder="e.g. 10" /><small className="sa-help">Required before the store is created. Category, subcategory, and product rules can override it later.</small></label>
+                <label>Store or business name<Input name="storeName" maxLength={100} value={storeName} onChange={event => updateField('storeName', event.target.value, setStoreName)} onBlur={() => setFieldErrors(previous => ({ ...previous, storeName: validateOnboardingField('storeName', storeName) }))} placeholder="e.g. Greenfield Market" aria-invalid={!!fieldErrors.storeName} />{fieldErrors.storeName && <small className="sa-field-error" role="alert">{fieldErrors.storeName}</small>}</label>
+                <label>Business type <span className="sa-optional">Optional</span><Input name="businessType" maxLength={60} value={businessType} onChange={event => updateField('businessType', event.target.value, setBusinessType)} onBlur={() => setFieldErrors(previous => ({ ...previous, businessType: validateOnboardingField('businessType', businessType) }))} placeholder="Grocery, pharmacy, retail…" aria-invalid={!!fieldErrors.businessType} />{fieldErrors.businessType && <small className="sa-field-error" role="alert">{fieldErrors.businessType}</small>}</label>
+                <label>Store minimum margin (%)<NumberInput name="storeMargin" min="0.01" max="99.99" step="0.01" precision={2} value={storeMargin} onChange={event => updateField('storeMargin', event.target.value, setStoreMargin)} onBlur={() => setFieldErrors(previous => ({ ...previous, storeMargin: validateOnboardingField('storeMargin', storeMargin) }))} placeholder="e.g. 10" error={fieldErrors.storeMargin} hideErrorMessage aria-invalid={!!fieldErrors.storeMargin} />{fieldErrors.storeMargin && <small className="sa-field-error" role="alert">{fieldErrors.storeMargin}</small>}</label>
                 <div className="sa-form-section sa-section-spaced"><span>02</span><div><strong>Primary contact</strong><small>First Store Admin and account contact</small></div></div>
-                <label>Contact name<input required minLength={2} maxLength={60} value={adminName} onChange={event => setAdminName(event.target.value)} placeholder="Full name" /><small className="sa-help">2 to 60 characters.</small></label>
-                <label>Email address<input required type="text" inputMode="email" autoComplete="email" maxLength={150} value={adminEmail} onChange={event => setAdminEmail(event.target.value)} onBlur={() => { if (adminEmail.trim()) { const validation = validateEmail(adminEmail.trim()); setError(validation.isValid ? '' : validation.message); } }} placeholder="name@business.com" /><small className="sa-help">Must be a valid email not already registered in Firebase Authentication.</small></label>
-                <label>Phone number <span className="sa-optional">Optional</span><input type="tel" maxLength={30} value={adminPhone} onChange={event => setAdminPhone(event.target.value)} placeholder="+91 00000 00000" /><small className="sa-help">If provided, include 7 to 15 digits.</small></label>
-                <label>Temporary password<input required type="password" autoComplete="new-password" minLength={8} maxLength={64} value={temporaryPassword} onChange={event => setTemporaryPassword(event.target.value)} placeholder="Set a secure one-time password" /><small className="sa-help">8 to 64 characters, with a letter, number and symbol. Share privately; it is not stored in Firestore.</small></label>
-                <label>Internal onboarding note <span className="sa-optional">Optional</span><textarea maxLength={500} rows={3} value={notes} onChange={event => setNotes(event.target.value)} placeholder="Setup context for your platform team" /></label>
+                <label>Contact name<Input name="adminName" maxLength={60} value={adminName} onChange={event => updateField('adminName', event.target.value, setAdminName)} onBlur={() => setFieldErrors(previous => ({ ...previous, adminName: validateOnboardingField('adminName', adminName) }))} placeholder="Full name" aria-invalid={!!fieldErrors.adminName} />{fieldErrors.adminName && <small className="sa-field-error" role="alert">{fieldErrors.adminName}</small>}</label>
+                <label>Email address<Input name="adminEmail" type="email" inputMode="email" autoComplete="email" maxLength={150} value={adminEmail} onChange={event => updateField('adminEmail', event.target.value, setAdminEmail)} onBlur={() => setFieldErrors(previous => ({ ...previous, adminEmail: validateOnboardingField('adminEmail', adminEmail) }))} placeholder="name@business.com" aria-invalid={!!fieldErrors.adminEmail} />{fieldErrors.adminEmail && <small className="sa-field-error" role="alert">{fieldErrors.adminEmail}</small>}</label>
+                <label>Phone number <span className="sa-optional">Optional</span><span className="sa-phone-field"><CountryCodePicker selectedCountry={selectedCountry} onSelect={country => { setPhoneIso(country.iso); setPhoneCountry(country.code); setPhoneDigits(previous => previous.slice(0, country.max)); setFieldErrors(previous => ({ ...previous, adminPhone: '' })); }} /><input type="tel" inputMode="numeric" maxLength={selectedCountry.max} value={phoneDigits} onChange={event => { setPhoneDigits(event.target.value.replace(/\D/g, '').slice(0, selectedCountry.max)); setFieldErrors(previous => ({ ...previous, adminPhone: '' })); }} onBlur={() => setFieldErrors(previous => ({ ...previous, adminPhone: validateOnboardingField('adminPhone', phoneDigits) }))} placeholder={'9'.padEnd(selectedCountry.max, '0')} aria-label="Phone number" aria-invalid={!!fieldErrors.adminPhone} /></span>{fieldErrors.adminPhone && <small className="sa-field-error" role="alert">{fieldErrors.adminPhone}</small>}</label>
+                <label>Temporary password<Input name="temporaryPassword" type="password" autoComplete="new-password" maxLength={64} value={temporaryPassword} onChange={event => updateField('temporaryPassword', event.target.value, setTemporaryPassword)} onBlur={() => setFieldErrors(previous => ({ ...previous, temporaryPassword: validateOnboardingField('temporaryPassword', temporaryPassword) }))} placeholder="Set a secure one-time password" aria-invalid={!!fieldErrors.temporaryPassword} />{fieldErrors.temporaryPassword && <small className="sa-field-error" role="alert">{fieldErrors.temporaryPassword}</small>}</label>
+                <label className="sa-notes-field">Internal onboarding note <span className="sa-optional">Optional</span><Input as="textarea" name="notes" maxLength={500} rows={3} value={notes} onChange={event => updateField('notes', event.target.value, setNotes)} onBlur={() => setFieldErrors(previous => ({ ...previous, notes: validateOnboardingField('notes', notes) }))} placeholder="Setup context for your platform team" aria-invalid={!!fieldErrors.notes} />{fieldErrors.notes && <small className="sa-field-error" role="alert">{fieldErrors.notes}</small>}</label>
                 <button className="sa-submit" disabled={saving}><Icon name={saving ? 'clock' : 'plus'} />{saving ? 'Creating account…' : 'Create store account'}<span>→</span></button>
                 <div className="sa-privacy-note"><Icon name="shield" /><span>Business contact details and notes are stored separately from store inventory, sales and staff data.</span></div>
               </form>
           </section>}
         </main>
       </div>
+      {selectedStore && <ModalPortal onClose={() => setSelectedStoreId(null)}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <section className="sa-store-detail-modal" role="dialog" aria-modal="true" aria-labelledby="sa-store-detail-title" onClick={event => event.stopPropagation()}>
+            <header><div><p className="sa-eyebrow">STORE ACCOUNT</p><h2 id="sa-store-detail-title">{selectedStore.name || selectedStore.id}</h2><p>{selectedShopProfile.legalName || selectedStoreAccount.businessType || 'Business profile'}</p></div><button type="button" className="sa-icon-button" onClick={() => setSelectedStoreId(null)} aria-label="Close store details"><Icon name="x" /></button></header>
+            <div className="sa-detail-content">
+              <div className="sa-detail-section"><h3>Account</h3><div className="sa-detail-grid"><DetailItem label="Store name" value={selectedStore.name} /><DetailItem label="Business type" value={selectedStoreAccount.businessType} /><DetailItem label="Status" value={selectedStore.status || 'ACTIVE'} /><DetailItem label="Onboarding" value={selectedStoreAccount.onboardingStatus === 'ONBOARDED' ? 'Complete' : 'In progress'} /><DetailItem label="Created" value={formatDate(selectedStore.createdAt)} /><DetailItem label="Store minimum margin" value={selectedMinimumMargin != null ? `${selectedMinimumMargin}%` : 'Not configured'} /></div></div>
+              <div className="sa-detail-section"><h3>Primary contact and shop profile</h3><div className="sa-detail-grid"><DetailItem label="Contact name" value={selectedStoreAccount.contactName} /><DetailItem label="Contact email" value={selectedShopProfile.email ?? selectedStoreAccount.contactEmail} /><DetailItem label="Phone number" value={selectedShopProfile.phone ?? selectedStoreAccount.contactPhone} /><DetailItem label="Legal company name" value={selectedShopProfile.legalName} /><DetailItem label="GSTIN" value={selectedShopProfile.gstin} /><DetailItem label="Shop address" value={selectedShopProfile.address} /></div></div>
+              <div className="sa-detail-section"><h3>Internal onboarding note</h3><p className="sa-detail-notes">{selectedStoreAccount.notes || 'No onboarding note was added.'}</p></div>
+              <p className="sa-detail-live"><Icon name="check-circle" /> Profile fields update here when the store administrator saves Shop Settings.</p>
+            </div>
+          </section>
+        </div>
+      </ModalPortal>}
     </div>
   );
 }

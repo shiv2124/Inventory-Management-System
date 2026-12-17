@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { onSnapshot, setDoc } from 'firebase/firestore';
+import { onSnapshot, writeBatch } from 'firebase/firestore';
 import { db } from '../config/firebase';
 import { tenantDoc } from '../services/tenantFirestore';
 import { useAuth } from './AuthContext';
@@ -36,7 +36,21 @@ export function ShopProvider({ children }) {
       const validationError = shopFieldError(key, shop[key]);
       if (validationError) throw new Error(validationError);
     }
-    await setDoc(tenantDoc(db, 'shop_settings', 'default'), { ...shop, updatedBy: uid, updatedAt: new Date().toISOString() });
+    const updatedAt = new Date().toISOString();
+    const batch = writeBatch(db);
+    batch.set(tenantDoc(db, 'shop_settings', 'default'), { ...shop, updatedBy: uid, updatedAt });
+    batch.update(tenantDoc(db, 'stores', currentUser.storeId), { name: shop.name });
+    batch.update(tenantDoc(db, 'store_accounts', currentUser.storeId), {
+      shopProfile: {
+        legalName: shop.legalName,
+        email: shop.email,
+        phone: shop.phone,
+        address: shop.address,
+        gstin: shop.gstin,
+      },
+      updatedAt,
+    });
+    await batch.commit();
   }
 
   return <ShopContext.Provider value={{ shop: uid && snapshot?.uid === uid ? snapshot.shop : DEFAULT_SHOP, loading: !!uid && snapshot?.uid !== uid, error, saveShop }}>{children}</ShopContext.Provider>;

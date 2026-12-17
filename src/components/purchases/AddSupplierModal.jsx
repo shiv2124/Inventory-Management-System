@@ -41,7 +41,7 @@ function parseStoredPhone(rawPhone) {
   return { iso: 'IN', countryCode: '+91', digits: digitsOnly };
 }
 
-function CountryCodePicker({ selectedCountry, onSelect, inputRef, disabled = false }) {
+export function CountryCodePicker({ selectedCountry, onSelect, inputRef, disabled = false, className = '' }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [highlight, setHighlight] = useState(0);
@@ -90,7 +90,7 @@ function CountryCodePicker({ selectedCountry, onSelect, inputRef, disabled = fal
       }
     }
   }, [open, active, query]);
-  return <div ref={wrapper} className="relative shrink-0" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) close(); }}>
+  return <div ref={wrapper} className={`relative shrink-0 ${className}`.trim()} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) close(); }}>
     <button ref={inputRef} type="button" role="combobox" aria-label="Country code" aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? listId : undefined} aria-activedescendant={open && matches.length ? listId + '-' + active : undefined}
       disabled={disabled} title={selectedCountry.name + ' (' + selectedCountry.code + ')'} onKeyDown={keyDown}
       onClick={() => { if (open) close(); else { setQuery(''); setHighlight(0); setOpen(true); } }}

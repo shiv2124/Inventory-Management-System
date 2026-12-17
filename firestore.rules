@@ -190,6 +190,19 @@ service cloud.firestore {
              email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
     }
 
+    function validPlatformShopProfile(profile) {
+      return profile is map
+        && profile.keys().hasOnly(['legalName','email','phone','address','gstin'])
+        && profile.keys().hasAll(['legalName','email','phone','address','gstin'])
+        && profile.legalName is string && profile.legalName.size() <= 150
+        && profile.email is string && profile.email.size() <= 150
+        && (profile.email == '' || isValidEmail(profile.email))
+        && profile.phone is string && profile.phone.size() <= 30
+        && profile.phone.matches('^[+0-9 ()-]*$')
+        && profile.address is string && profile.address.size() <= 250
+        && profile.gstin is string && profile.gstin.size() <= 15;
+    }
+
     function isOptionalString(data, field, maxLen) {
       let value = data.get(field, '');
       return value is string && value.size() <= maxLen;
@@ -819,10 +832,13 @@ service cloud.firestore {
         && request.resource.data.status == 'ACTIVE'
         && request.resource.data.initialMinimumMargin is number && request.resource.data.initialMinimumMargin > 0 && request.resource.data.initialMinimumMargin < 100
         && request.resource.data.createdByUid == request.auth.uid;
-      allow update: if isSuperAdmin()
+      allow update: if (isSuperAdmin()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','status','updatedAt'])
         && request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 100
-        && request.resource.data.status in ['ACTIVE','PAUSED'];
+        && request.resource.data.status in ['ACTIVE','PAUSED'])
+        || (storeAccess(storeId) && isOwner()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name'])
+          && request.resource.data.name is string && request.resource.data.name.size() >= 2 && request.resource.data.name.size() <= 100);
       allow delete: if false;
     }
 
@@ -831,18 +847,19 @@ service cloud.firestore {
     match /store_accounts/{storeId} {
       allow get, list: if isSuperAdmin();
       allow create: if isSuperAdmin()
-        && request.resource.data.keys().hasOnly(['contactName','contactEmail','contactPhone','businessType','onboardingStatus','notes','createdAt','updatedAt'])
-        && request.resource.data.keys().hasAll(['contactName','contactEmail','contactPhone','businessType','onboardingStatus','notes','createdAt','updatedAt'])
+        && request.resource.data.keys().hasOnly(['contactName','contactEmail','contactPhone','businessType','shopProfile','onboardingStatus','notes','createdAt','updatedAt'])
+        && request.resource.data.keys().hasAll(['contactName','contactEmail','contactPhone','businessType','shopProfile','onboardingStatus','notes','createdAt','updatedAt'])
         && existsAfter(storeDocumentPath(storeId))
         && request.resource.data.contactName is string && request.resource.data.contactName.size() >= 1 && request.resource.data.contactName.size() <= 60
         && isValidEmail(request.resource.data.contactEmail)
         && request.resource.data.contactPhone is string && request.resource.data.contactPhone.size() <= 30
         && request.resource.data.businessType is string && request.resource.data.businessType.size() <= 60
+        && validPlatformShopProfile(request.resource.data.shopProfile)
         && request.resource.data.onboardingStatus == 'IN_PROGRESS'
         && request.resource.data.notes is string && request.resource.data.notes.size() <= 500
         && request.resource.data.createdAt is string && request.resource.data.updatedAt is string;
-      allow update: if isSuperAdmin()
-        && request.resource.data.keys().hasOnly(['contactName','contactEmail','contactPhone','businessType','onboardingStatus','notes','createdAt','updatedAt'])
+      allow update: if (isSuperAdmin()
+        && request.resource.data.keys().hasOnly(['contactName','contactEmail','contactPhone','businessType','shopProfile','onboardingStatus','notes','createdAt','updatedAt'])
         && request.resource.data.keys().hasAll(['contactName','contactEmail','contactPhone','businessType','onboardingStatus','notes','createdAt','updatedAt'])
         && request.resource.data.contactName is string && request.resource.data.contactName.size() >= 1 && request.resource.data.contactName.size() <= 60
         && isValidEmail(request.resource.data.contactEmail)
@@ -850,7 +867,12 @@ service cloud.firestore {
         && request.resource.data.businessType is string && request.resource.data.businessType.size() <= 60
         && request.resource.data.onboardingStatus in ['IN_PROGRESS','ONBOARDED']
         && request.resource.data.notes is string && request.resource.data.notes.size() <= 500
-        && areImmutableFieldsUnchanged(['createdAt']);
+        && (!request.resource.data.keys().hasAny(['shopProfile']) || validPlatformShopProfile(request.resource.data.shopProfile))
+        && areImmutableFieldsUnchanged(['createdAt']))
+        || (storeAccess(storeId) && isOwner()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['shopProfile','updatedAt'])
+          && validPlatformShopProfile(request.resource.data.shopProfile)
+          && request.resource.data.updatedAt is string && request.resource.data.updatedAt.size() <= 40);
       allow delete: if false;
     }
 
@@ -1764,7 +1786,8 @@ service cloud.firestore {
       // POS checkout reads the effective margin rules so it can validate each
       // allocated stock batch. This grants policy visibility to cashiers, not
       // permission to change margin settings.
-      allow read: if storeAccess(storeId) && (hasAnyPerm(['margin_manage','margin_view','pos_billing']));
+      allow read: if (storeAccess(storeId) && (hasAnyPerm(['margin_manage','margin_view','pos_billing']))
+        || (isSuperAdmin() && id == 'store'));
       allow create: if storeAccess(storeId) && (can('margin_manage') && request.resource.data.keys().hasOnly(['minimum','updatedBy','updatedAt'])
         && request.resource.data.updatedBy == request.auth.uid
         && (id == 'store' ? (request.resource.data.minimum is number && request.resource.data.minimum > 0 && request.resource.data.minimum < 100) : (request.resource.data.minimum == null || (request.resource.data.minimum is number && request.resource.data.minimum >= 0 && request.resource.data.minimum < 100)))

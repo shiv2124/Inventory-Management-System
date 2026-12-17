@@ -136,13 +136,13 @@
 .sa-icon-button { display: grid; width: 34px; height: 34px; place-items: center; border: 1px solid var(--sa-line); border-radius: 9px; background: #17253a; color: #a2b2c8; }
 .sa-icon-button .icon { width: 16px; }
 .sa-table-tools { display: flex; align-items: center; gap: 9px; padding: 0 18px 14px; }
-.sa-table-tools .search-field { width: auto; min-width: 180px; max-width: none; flex: 1 1 240px; }
+.sa-table-tools .search-field { width: var(--list-search-width); min-width: 180px; max-width: 100%; flex: 0 1 var(--list-search-width); }
 .sa-table-tools .search-icon { left: 11px; color: #8497b2; }
 .sa-table-tools .search-input { height: 38px; min-height: 38px; border: 1px solid var(--sa-line); border-radius: 9px; background: #0f1929; color: #e3eaf4; font: inherit; font-size: 12px; }
 .sa-table-tools .search-input::placeholder { color: #788ba5; }
 .sa-table-tools .search-input:focus { border-color: #5278d7; background: #0f1929; box-shadow: 0 0 0 3px #2864ed24; }
 .sa-table-tools .search-clear { color: #92a3ba; }
-.sa-table-tools .list-control { width: auto; min-width: 130px; height: 38px; min-height: 38px; border-color: var(--sa-line); border-radius: 9px; background: #17253a; color: #c3cee0; font-size: 12px; }
+.sa-table-tools .list-control { width: var(--list-select-width); min-width: 130px; height: 38px; min-height: 38px; border-color: var(--sa-line); border-radius: 9px; background: #17253a; color: #c3cee0; font-size: 12px; }
 .sa-dropdown-menu { border-color: #344761 !important; background: #142136 !important; color: #dce6f3 !important; box-shadow: 0 14px 32px #0008 !important; }
 .sa-dropdown-menu .dropdown-option { color: #c5d2e4; }
 .sa-dropdown-menu .dropdown-option-selected { background: #233655; color: #e9f0fa; }
@@ -178,6 +178,8 @@
 .sa-panel-footnote .icon { width: 14px; }
 .sa-accounts-panel .pagination-footer { border-color: var(--sa-line); background: #121f32; }
 .sa-accounts-panel .pagination-summary { color: #9aabc2; }
+.sa-accounts-panel .pagination-footer .list-control { border-color: #354761; background: #17253a; color: #bdcbe0; }
+.sa-accounts-panel .pagination-footer .list-control:focus { border-color: #5278d7; background: #17253a; color: #e3eaf4; }
 .sa-accounts-panel .pagination-button { border-color: #354761; background: #17253a; color: #bdcbe0; }
 .sa-accounts-panel .pagination-button:hover:not(:disabled):not([aria-current]) { background: #223552; color: white; }
 .sa-accounts-panel .pagination-button[aria-current="page"] { border-color: var(--sa-blue); background: var(--sa-blue); color: #fff; }

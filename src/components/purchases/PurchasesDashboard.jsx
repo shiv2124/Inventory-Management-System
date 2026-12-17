@@ -89,7 +89,7 @@ export default function PurchasesDashboard({ viewMode = 'ORDERS' }) {
   }
   function recordedGRN(result){
     showToast('success',result.message);
-    requestAnimationFrame(()=>{feedbackNode.current?.focus({preventScroll:true});feedbackNode.current?.scrollIntoView({block:'nearest'});});
+    requestAnimationFrame(()=>feedbackNode.current?.scrollIntoView({block:'nearest'}));
   }
 
   async function handleDeletePO(poId) {
@@ -177,7 +177,7 @@ export default function PurchasesDashboard({ viewMode = 'ORDERS' }) {
       {/* Feedback Banner */}
       {feedback && (
         <div
-          ref={feedbackNode} tabIndex={-1} role={feedback.type==='error'?'alert':'status'} className={`p-3.5 rounded-xl border text-xs font-semibold flex items-center justify-between animate-in fade-in ${
+          ref={feedbackNode} tabIndex={-1} role={feedback.type==='error'?'alert':'status'} className={`focus:outline-none p-3.5 rounded-xl border text-xs font-semibold flex items-center justify-between animate-in fade-in ${
             feedback.type === 'error'
               ? 'bg-rose-50 border-rose-200 text-rose-700'
               : 'bg-emerald-50 border-emerald-200 text-emerald-700'

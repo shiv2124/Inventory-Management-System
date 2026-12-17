@@ -10,7 +10,7 @@ import ModalPortal from '../ui/ModalPortal';
 import ModalCloseButton from '../ui/ModalCloseButton';
 import Button from '../ui/Button';
 import Select from '../ui/Select';
-import Table, { TableScroll } from '../ui/Table';
+import Table from '../ui/Table';
 import Badge from '../ui/Badge';
 import Input from '../ui/Input';
 import { DatePicker } from '../ui/DatePicker';
@@ -101,7 +101,7 @@ export default function PreparePRModal({ prId, onClose }) {
       <header className="px-6 py-4 border-b border-slate-100 flex justify-between items-start gap-3"><div><h3 className="font-bold">Prepare Purchase Orders — {pr.prNumber}</h3><p className="text-xs text-slate-500 mt-1">Choose suppliers and costs. PO quantities use the manager’s approval.</p></div><ModalCloseButton disabled={busy} onClick={onClose} /></header>
       <div className="p-6 overflow-y-auto min-h-0 space-y-4 text-xs">
         <p className="text-slate-500">{progress.remaining} units to prepare · {linked.length} linked POs</p>
-        <TableScroll><Table className="pr-prepare-table">
+        <div className="pr-prepare-table-wrap"><Table className="pr-prepare-table">
           <thead><tr><th>Product</th><th>PO quantity</th><th>Supplier</th><th>Purchase cost (₹)</th></tr></thead>
           <tbody>{progress.lines.filter(line => line.approved > 0).map(line => {
             const product = products.find(p => p.id === line.productId);
@@ -114,11 +114,11 @@ export default function PreparePRModal({ prId, onClose }) {
 
             </tr>;
           })}</tbody>
-        </Table></TableScroll>
+        </Table></div>
         {[...grouped].map(([id, items]) => <section key={id} className="card p-4 space-y-3">
           <div className="flex flex-wrap justify-between gap-2"><h4 className="font-semibold">{suppliers.find(s => s.id === id)?.name}</h4><strong>{new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(items.reduce((sum, item) => sum + item.orderQty * item.unitCost, 0))}</strong></div>
           <p className="text-slate-500">{items.map(item => `${item.productName}: ${item.orderQty}`).join('; ')}</p>
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-x-8 gap-y-3 items-center"><label className="grid grid-cols-[max-content_minmax(0,1fr)] items-center gap-3"><span className="whitespace-nowrap">Expected delivery date</span><DatePicker className="min-w-0 w-full" ref={node => { deliveryDateRefs.current[id] = node; }} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); deliveryNoteRefs.current[id]?.focus(); } }} min={deviceToday} disabled={busy} value={supplierDetails[id]?.expectedDeliveryDate || ''} onChange={event => { const value = event.target.value; setSupplierDetails(current => ({ ...current, [id]: { ...current[id], expectedDeliveryDate: value } })); }} ariaLabel="Expected delivery date" /></label>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-x-8 gap-y-3 items-center"><label className="grid grid-cols-[max-content_minmax(0,1fr)] items-center gap-3"><span className="whitespace-nowrap">Expected delivery date</span><DatePicker native keyboardNavigation className="min-w-0 w-full" ref={node => { deliveryDateRefs.current[id] = node; }} onSelectNext={() => deliveryNoteRefs.current[id]?.focus()} min={deviceToday} disabled={busy} value={supplierDetails[id]?.expectedDeliveryDate || ''} onChange={event => { const value = event.target.value; setSupplierDetails(current => ({ ...current, [id]: { ...current[id], expectedDeliveryDate: value } })); }} ariaLabel="Expected delivery date" /></label>
           <label className="grid grid-cols-[max-content_minmax(0,1fr)] items-center gap-3"><span className="whitespace-nowrap">Delivery notes</span><Input className="min-w-0 w-full" ref={node => { deliveryNoteRefs.current[id] = node; }} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); focusNextDeliveryNote(id); } }} maxLength={250} disabled={busy} placeholder="Delivery instructions for this supplier" value={supplierDetails[id]?.deliveryNotes || ''} onChange={event => setSupplierDetails(current => ({ ...current, [id]: { ...current[id], deliveryNotes: event.target.value } }))} /></label></div>
           <p className="text-slate-500">{suppliers.find(s => s.id === id)?.paymentTerms || 'Net 15 Days'} · Automatic email is queued after manager approval. Sending status appears on the PO.</p>
         </section>)}

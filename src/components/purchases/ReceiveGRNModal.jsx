@@ -21,12 +21,14 @@ export default function ReceiveGRNModal({ isOpen, onClose, onRecorded, targetPO 
   useModalFocusTrap(isOpen, onClose, modalRef);
 
   const [invoiceNumber, setInvoiceNumber] = useState('');
-  const [invoiceDate, setInvoiceDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [invoiceDate, setInvoiceDate] = useState(deviceToday);
   const [notes, setNotes] = useState('');
   const [receivedItems, setReceivedItems] = useState([]);
 
   const fieldRefs = useRef({});
   const errorRef = useRef(null);
+  const submitRef = useRef(null);
+  const notesRef = useRef(null);
   const operationId = useRef(crypto.randomUUID());
   const [fieldIssue, setFieldIssue] = useState(null);
   const [error, setError] = useState('');
@@ -34,10 +36,20 @@ export default function ReceiveGRNModal({ isOpen, onClose, onRecorded, targetPO 
 
   useLayoutEffect(() => {
     if (!error || isSubmitting) return;
-    const key = fieldIssue?.productId ? `${fieldIssue.productId}-${fieldIssue.field}` : fieldIssue?.field;
+    let key = fieldIssue?.productId ? `${fieldIssue.productId}-${fieldIssue.field}` : fieldIssue?.field;
+    if(fieldIssue?.field==='expiryGroups'){
+      const item=receivedItems.find(line=>line.productId===fieldIssue.productId);
+      const groups=item?.expiryGroups||[];
+      let index=-1,field='';
+      if(/printed MRP/i.test(fieldIssue.message)){index=groups.findIndex(group=>!Number.isFinite(Number(group.mrp))||Number(group.mrp)<=0);field='Mrp';}
+      else if(/expiry date/i.test(fieldIssue.message)){index=groups.findIndex(group=>!group.expiryDate||!/^\d{4}-\d{2}-\d{2}$/.test(group.expiryDate)||group.expiryDate<deviceToday);field='Date';}
+      else if(/expiry.group quantities/i.test(fieldIssue.message)){key=`${fieldIssue.productId}-receivedQty`;}
+      else {index=groups.findIndex(group=>!Number.isSafeInteger(Number(group.quantity))||Number(group.quantity)<=0);field='Quantity';}
+      if(index>=0&&field)key=`${fieldIssue.productId}-expiryGroup${field}-${index}`;
+    }
     const input = fieldRefs.current[key] || errorRef.current;
-    input?.focus(); input?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [error, fieldIssue, isSubmitting]);
+    input?.focus?.(); input?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, [error, fieldIssue, isSubmitting, receivedItems, deviceToday]);
   const fieldError = (field, productId) => {
     if (fieldIssue?.field === field && fieldIssue?.productId === productId) return fieldIssue.message;
     const item = receivedItems.find(line => line.productId === productId);
@@ -58,7 +70,7 @@ export default function ReceiveGRNModal({ isOpen, onClose, onRecorded, targetPO 
     if (targetPO && isOpen) {
       operationId.current = crypto.randomUUID();
       setInvoiceNumber('');
-      setInvoiceDate(new Date().toISOString().split('T')[0]);
+      setInvoiceDate(deviceToday);
       setNotes('');
       setError('');
       setFieldIssue(null);
@@ -83,7 +95,7 @@ export default function ReceiveGRNModal({ isOpen, onClose, onRecorded, targetPO 
 
       setReceivedItems(initialList);
     }
-  }, [targetPO?.id, isOpen]);
+  }, [targetPO?.id, isOpen, deviceToday]);
 
   if (!isOpen || !targetPO) return null;
 
@@ -124,6 +136,13 @@ export default function ReceiveGRNModal({ isOpen, onClose, onRecorded, targetPO 
   const pendingItems = receivedItems.filter(item => item.remainingQty > 0);
   const totalAcceptedNow = pendingItems.reduce((sum, i) => sum + (Number(i.receivedQty) || 0), 0);
   const totalDamagedNow = pendingItems.reduce((sum, i) => sum + (Number(i.damagedQty) || 0), 0);
+  function focusFirstAccepted(){if(pendingItems[0])fieldRefs.current[`${pendingItems[0].productId}-receivedQty`]?.focus();else submitRef.current?.focus();}
+  function focusNextExpiry(productId,index){
+    const itemIndex=pendingItems.findIndex(line=>line.productId===productId),item=pendingItems[itemIndex];
+    if(item?.expiryGroups?.[index+1]){fieldRefs.current[`${productId}-expiryGroupQuantity-${index+1}`]?.focus();return;}
+    const nextItem=pendingItems[itemIndex+1];
+    if(nextItem)fieldRefs.current[`${nextItem.productId}-receivedQty`]?.focus();else submitRef.current?.focus();
+  }
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -131,7 +150,7 @@ export default function ReceiveGRNModal({ isOpen, onClose, onRecorded, targetPO 
     setError('');
 
     setFieldIssue(null);
-    const issue = grnEntryIssue({ invoiceNumber, invoiceDate, receivedItems: receiptItemsForValidation(pendingItems) });
+    const issue = grnEntryIssue({ invoiceNumber, invoiceDate, receivedItems: receiptItemsForValidation(pendingItems) }) || (invoiceDate < deviceToday ? { field: 'invoiceDate', message: 'Invoice date cannot be before today.' } : null);
     if (issue) { setFieldIssue(issue); setError(issue.message); return; }
 
     setIsSubmitting(true);
@@ -206,6 +225,7 @@ export default function ReceiveGRNModal({ isOpen, onClose, onRecorded, targetPO 
                 required
                 id="grn-invoice-number"
                 ref={node => { fieldRefs.current.invoiceNumber = node; }}
+                onKeyDown={event=>{if(event.key==='Enter'&&!event.nativeEvent.isComposing){event.preventDefault();fieldRefs.current.invoiceDate?.focus();}}}
                 aria-invalid={!!fieldError('invoiceNumber')}
                 aria-describedby={fieldError('invoiceNumber') ? 'grn-validation-error' : undefined}
                 placeholder="e.g. INV-98412"
@@ -220,11 +240,16 @@ export default function ReceiveGRNModal({ isOpen, onClose, onRecorded, targetPO 
                 Invoice Date
               </label>
               <DatePicker
+                native
+                keyboardNavigation
                 id="grn-invoice-date"
                 ref={node => { fieldRefs.current.invoiceDate = node; }}
+                onSelectNext={()=>notesRef.current?.focus()}
                 aria-invalid={!!fieldError('invoiceDate')}
                 aria-describedby={fieldError('invoiceDate') ? 'grn-validation-error' : undefined}
+                ariaLabel="Invoice date"
                 value={invoiceDate}
+                min={deviceToday}
                 className={'w-full' + (fieldError('invoiceDate') ? ' grn-invalid-date' : '')}
                 onChange={e => { setInvoiceDate(e.target.value); clearIssue(); }}
                 ariaLabel="Invoice date"
@@ -236,8 +261,10 @@ export default function ReceiveGRNModal({ isOpen, onClose, onRecorded, targetPO 
                 Receiving Remarks / Mismatch Notes
               </label>
               <Input maxLength={250}
+                ref={notesRef}
                 type="text"
                 placeholder="e.g. 1 carton dented in transit"
+                onKeyDown={event=>{if(event.key==='Enter'&&!event.nativeEvent.isComposing){event.preventDefault();focusFirstAccepted();}}}
                 value={notes}
                 onChange={e => setNotes(e.target.value)}
                 className="w-full"
@@ -254,28 +281,28 @@ export default function ReceiveGRNModal({ isOpen, onClose, onRecorded, targetPO 
               return <article key={item.productId} className="rounded-xl border border-slate-200 overflow-hidden">
                 <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1"><h5 className="font-bold text-slate-900">{item.productName}</h5><span className="text-[11px] text-slate-500">{item.remainingQty} pending / {item.orderQty} ordered</span></div>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1"><h5 className="font-bold text-slate-900">{item.productName}</h5><span className="text-sm text-slate-600"><strong className="font-semibold tabular-nums">{item.remainingQty}</strong> pending / <strong className="font-semibold tabular-nums">{item.orderQty}</strong> ordered</span></div>
                     <p className="text-[10px] text-slate-400 font-mono mt-1">{item.barcode || item.sku || 'No SKU'}</p>
                   </div>
                   <div className="flex flex-wrap gap-3">
                     <label className="grn-quantity-field"><span className="block font-semibold text-emerald-800">Accepted qty</span>
-                      <NumberInput min="0" max={item.remainingQty} disabled={isSubmitting} ref={node => { fieldRefs.current[`${item.productId}-receivedQty`] = node; }} aria-label={'Accepted quantity for ' + item.productName} error={fieldError('receivedQty', item.productId)} hideErrorMessage onValidationError={message => { setFieldIssue({ field: 'receivedQty', productId: item.productId, message }); setError(message); }} value={item.receivedQty} onChange={e => handleItemChange(item.productId, 'receivedQty', e.target.value)} className="text-center font-bold" style={{ width: '6rem' }} />
+                      <NumberInput min="0" max={item.remainingQty} disabled={isSubmitting} ref={node => { fieldRefs.current[`${item.productId}-receivedQty`] = node; }} onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();fieldRefs.current[`${item.productId}-damagedQty`]?.focus();}}} aria-label={'Accepted quantity for ' + item.productName} error={fieldError('receivedQty', item.productId)} hideErrorMessage onValidationError={message => { setFieldIssue({ field: 'receivedQty', productId: item.productId, message }); setError(message); }} value={item.receivedQty} onChange={e => handleItemChange(item.productId, 'receivedQty', e.target.value)} className="text-center font-bold" style={{ width: '6rem' }} />
                     </label>
                     <label className="grn-quantity-field"><span className="block font-semibold text-rose-700">Damaged qty</span>
-                      <NumberInput min="0" max={Math.max(0, item.remainingQty - (Number(item.receivedQty) || 0))} disabled={isSubmitting} ref={node => { fieldRefs.current[`${item.productId}-damagedQty`] = node; }} aria-label={'Damaged quantity for ' + item.productName} error={fieldError('damagedQty', item.productId)} hideErrorMessage onValidationError={message => { setFieldIssue({ field: 'damagedQty', productId: item.productId, message }); setError(message); }} value={item.damagedQty} onChange={e => handleItemChange(item.productId, 'damagedQty', e.target.value)} className="text-center font-bold" style={{ width: '6rem' }} />
+                      <NumberInput min="0" max={Math.max(0, item.remainingQty - (Number(item.receivedQty) || 0))} disabled={isSubmitting} ref={node => { fieldRefs.current[`${item.productId}-damagedQty`] = node; }} onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();fieldRefs.current[`${item.productId}-expiryGroupQuantity-0`]?.focus();}}} aria-label={'Damaged quantity for ' + item.productName} error={fieldError('damagedQty', item.productId)} hideErrorMessage onValidationError={message => { setFieldIssue({ field: 'damagedQty', productId: item.productId, message }); setError(message); }} value={item.damagedQty} onChange={e => handleItemChange(item.productId, 'damagedQty', e.target.value)} className="text-center font-bold" style={{ width: '6rem' }} />
                     </label>
                   </div>
                 </div>
-                {<div className="px-4 py-2 border-t border-slate-100 bg-slate-50/50 space-y-1.5" ref={node => { fieldRefs.current[`${item.productId}-expiryGroups`] = node; }} tabIndex={-1}>
+                {<div className="grn-expiry-groups focus:outline-none px-4 py-2 border-t border-slate-100 bg-slate-50/50 space-y-1.5" ref={node => { fieldRefs.current[`${item.productId}-expiryGroups`] = node; }} tabIndex={-1}>
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-xs">
                       <thead><tr className="text-[10px] uppercase tracking-wide text-slate-500"><th className="py-1.5 pr-2 w-8 font-medium">#</th><th className="py-1.5 px-2 w-28 font-medium">Quantity</th><th className="py-1.5 px-2 w-28 font-medium">Printed MRP (₹)</th><th className="py-1.5 px-2 font-medium">Expiry date</th><th className="w-10"><span className="sr-only">Remove</span></th></tr></thead>
                       <tbody className="divide-y divide-slate-200/70">
                         {item.expiryGroups.map((group, index) => <tr key={index}>
                           <td className="py-1.5 pr-2 text-slate-400 tabular-nums">{index + 1}</td>
-                          <td className="py-1.5 px-2"><NumberInput aria-label={`Expiry group ${index + 1} quantity for ${item.productName}`} ref={node => { fieldRefs.current[`${item.productId}-expiryGroupQuantity-${index}`] = node; }} min="1" max={Number(item.receivedQty)||0} disabled={isSubmitting} hideErrorMessage onValidationError={message => { setFieldIssue({ field: `expiryGroupQuantity-${index}`, productId: item.productId, message }); setError(message); }} value={group.quantity} onChange={e => changeExpiry(item.productId, index, 'quantity', e.target.value)} className="grn-compact-input w-24" /></td>
-                          <td className="py-1.5 px-2"><NumberInput aria-label={`Expiry group ${index + 1} printed MRP for ${item.productName}`} ref={node => { fieldRefs.current[`${item.productId}-expiryGroupMrp-${index}`] = node; }} min="0.01" step="0.01" disabled={isSubmitting} hideErrorMessage onValidationError={message => { setFieldIssue({ field: `expiryGroupMrp-${index}`, productId: item.productId, message }); setError(message); }} value={group.mrp ?? ''} onChange={e => changeExpiry(item.productId, index, 'mrp', e.target.value)} className="grn-compact-input w-24" /></td>
-                          <td className="py-1.5 px-2"><DatePicker min={deviceToday} disabled={isSubmitting} ariaLabel={`Expiry group ${index + 1} date for ${item.productName}`} value={group.expiryDate} onChange={e => changeExpiry(item.productId, index, 'expiryDate', e.target.value)} /></td>
+                          <td className="py-1.5 px-2"><NumberInput aria-label={`Expiry group ${index + 1} quantity for ${item.productName}`} ref={node => { fieldRefs.current[`${item.productId}-expiryGroupQuantity-${index}`] = node; }} onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();fieldRefs.current[`${item.productId}-expiryGroupMrp-${index}`]?.focus();}}} min="1" max={Number(item.receivedQty)||0} disabled={isSubmitting} hideErrorMessage onValidationError={message => { setFieldIssue({ field: `expiryGroupQuantity-${index}`, productId: item.productId, message }); setError(message); }} value={group.quantity} onChange={e => changeExpiry(item.productId, index, 'quantity', e.target.value)} className="grn-compact-input w-24" /></td>
+                          <td className="py-1.5 px-2"><NumberInput aria-label={`Expiry group ${index + 1} printed MRP for ${item.productName}`} ref={node => { fieldRefs.current[`${item.productId}-expiryGroupMrp-${index}`] = node; }} min="0.01" step="0.01" disabled={isSubmitting} hideErrorMessage onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();fieldRefs.current[`${item.productId}-expiryGroupDate-${index}`]?.focus();}}} onValidationError={message => { setFieldIssue({ field: `expiryGroupMrp-${index}`, productId: item.productId, message }); setError(message); }} value={group.mrp ?? ''} onChange={e => changeExpiry(item.productId, index, 'mrp', e.target.value)} className="grn-compact-input w-24" /></td>
+                          <td className="py-1.5 px-2"><DatePicker ref={node=>{fieldRefs.current[`${item.productId}-expiryGroupDate-${index}`]=node;}} native keyboardNavigation onSelectNext={()=>focusNextExpiry(item.productId,index)} min={deviceToday} disabled={isSubmitting} ariaLabel={`Expiry group ${index + 1} date for ${item.productName}`} value={group.expiryDate} onChange={e => changeExpiry(item.productId, index, 'expiryDate', e.target.value)} className="grn-expiry-date" /></td>
                           <td className="py-1.5 text-right"><Button variant="danger" size="small" disabled={isSubmitting || item.expiryGroups.length===1} aria-label={`Remove expiry group ${index + 1} for ${item.productName}`} onClick={() => handleItemChange(item.productId, 'expiryGroups', item.expiryGroups.filter((_, i) => i !== index))}><Icon name="trash" /></Button></td>
                         </tr>)}
                       </tbody>
@@ -309,6 +336,7 @@ export default function ReceiveGRNModal({ isOpen, onClose, onRecorded, targetPO 
             <div className="flex items-center gap-2">
               
               <Button
+                ref={submitRef}
                 type="submit"
                 disabled={isSubmitting || pendingItems.length === 0}
                 variant="primary"

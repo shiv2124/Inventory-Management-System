@@ -26,6 +26,7 @@ export default function AddCategoryModal({
   const nameRef = useRef(null);
   const submitRef = useRef(null);
   const [isNestedDeptOpen, setIsNestedDeptOpen] = useState(false);
+  const [nestedDeptInitialName, setNestedDeptInitialName] = useState('');
   const [returnToName, setReturnToName] = useState(false);
 
   const isEditing = Boolean(categoryToEdit && categoryToEdit.id);
@@ -197,6 +198,7 @@ export default function AddCategoryModal({
               <CustomSelect
                 ref={deptSelectRef}
                 menuPlacement="floating"
+                searchable
                 disabled={isParentLocked}
                 autoFocus={!isEditing && !isParentLocked}
                 value={parentId}
@@ -208,7 +210,10 @@ export default function AddCategoryModal({
                 }))}
                 placeholder="Select Parent Category..."
                 createLabel={!isParentLocked && (can('categories_create') || can('categories_propose')) ? 'Create Custom Category' : ''}
-                onCreateCustom={() => setIsNestedDeptOpen(true)}
+                onCreateCustom={typedName => {
+                  setNestedDeptInitialName(typedName || '');
+                  setIsNestedDeptOpen(true);
+                }}
               />
             </div>
           )}
@@ -257,6 +262,7 @@ export default function AddCategoryModal({
         isOpen={isNestedDeptOpen}
         onClose={() => setIsNestedDeptOpen(false)}
         forceSubCategory={false}
+        initialName={nestedDeptInitialName}
         onSuccess={newDept => {
           if (newDept?.id) {
             setParentId(newDept.id);

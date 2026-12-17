@@ -1,4 +1,4 @@
-import {useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {Link,useSearchParams} from 'react-router-dom';
 import {useData} from '../../context/DataContext';
 import {useAuth} from '../../context/AuthContext';
@@ -21,6 +21,9 @@ const sorts=[{value:'oldest',label:'Oldest pending receipt',field:r=>r.view?.old
 export default function PriceManagement() {
   const rows=usePricingViews(),{categories}=useData(),{can}=useAuth(),{stockInputs,error}=usePricing();
   const [params,setParams]=useSearchParams(),[tab,setTab]=useState('PENDING'),[search,setSearch]=useState('');
+  const [notice,setNotice]=useState('');
+  const headerRef=useRef(null);
+  useEffect(()=>{if(!notice)return undefined;const timer=window.setTimeout(()=>setNotice(''),4500);return()=>window.clearTimeout(timer);},[notice]);
   const selected=rows.find(r=>r.product.id===params.get('product'));
   const tracked=rows.filter(r=>r.product.status==='ACTIVE'||r.product.status==='ARCHIVED'&&r.product.stockQuantity>0);
   const query=search.trim().toLowerCase();
@@ -28,15 +31,19 @@ export default function PriceManagement() {
   const list=usePaginatedList(filtered,{resetKey:`${tab}:${query}`,sortOptions:sorts});
 
   function open(row){setParams({product:row.product.id});}
+  function showNotice(message){setNotice(message);window.requestAnimationFrame(()=>headerRef.current?.scrollIntoView({behavior:'smooth',block:'start'}));}
   if(selected){
     const {product,view}=selected;
     const receiptAvailability=params.get('availability')==='unallocated'?'ALL':params.get('availability')||'ALL';
     const stockParams=new URLSearchParams({product:product.id});
     for(const key of ['availability','batch','receipt'])if(params.get(key))stockParams.set(key,params.get(key));
     return <div className="page">
+      <div ref={headerRef} className="pricing-product-header">
       <PageHeader title={product.name} subtitle={`${product.sku||'No SKU'} · ${view?.summary.pending||0} ${product.unit||'pcs'} need pricing review`} actions={can('stock_view')&&<Link className="button-secondary" to={`/inventory/stock?${stockParams}`}>View stock</Link>}/>
+      {notice&&<p role="status" className="pricing-save-success pricing-header-notice">{notice}</p>}
+      </div>
       {error&&<p role="alert" className="card p-4 text-rose-700">{error}</p>}
-      <ProductPricingPanel key={product.id} product={product} categories={categories} compact renderReceipts={()=><section className="card p-5 pricing-review-table"><div className="receipt-filter-toolbar"><p>Inspect each batch and open its source documents here.</p><FilterSelect label="Receipt availability" value={receiptAvailability} options={AVAILABILITY_OPTIONS.filter(option=>option.value!=='unallocated')} onChange={value=>{const next=new URLSearchParams(params);next.set('availability',value);setParams(next);}}/></div><BatchStockPanel product={product} financial showSummary={false} availability={receiptAvailability} focusBatch={params.get('batch')||''} focusReceipt={params.get('receipt')||''}/></section>}/>
+      <ProductPricingPanel key={product.id} product={product} categories={categories} compact onNotice={showNotice} renderReceipts={()=><section className="card p-5 pricing-review-table"><div className="receipt-filter-toolbar"><p>Inspect each batch and open its source documents here.</p><FilterSelect label="Receipt availability" value={receiptAvailability} options={AVAILABILITY_OPTIONS.filter(option=>option.value!=='unallocated')} onChange={value=>{const next=new URLSearchParams(params);next.set('availability',value);setParams(next);}}/></div><BatchStockPanel product={product} financial showSummary={false} availability={receiptAvailability} focusBatch={params.get('batch')||''} focusReceipt={params.get('receipt')||''}/></section>}/>
 
     </div>;
   }

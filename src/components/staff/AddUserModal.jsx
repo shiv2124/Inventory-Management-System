@@ -37,6 +37,15 @@ export default function AddUserModal({ isOpen, onClose , onOpenAddRole}) {
 
   useModalFocusTrap(isOpen && !childOpen, () => { if (!isSubmitting) onClose(); }, modalRef, roleCreated ? roleRef : nameRef);
   useEffect(()=>{if(!childOpen&&roleCreated)roleRef.current?.focus();},[childOpen,roleCreated]);
+  useEffect(() => {
+    if (!isOpen) {
+      setRoleCreated(false);
+      setChildOpen(false);
+      return undefined;
+    }
+    const frame = requestAnimationFrame(() => nameRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [isOpen]);
 
 
   const currentRole = roles.find(r => r.id === currentUser?.roleId);
@@ -199,6 +208,7 @@ export default function AddUserModal({ isOpen, onClose , onOpenAddRole}) {
             </label>
             <Input
               ref={nameRef}
+              autoFocus
               type="text"
               placeholder="e.g. Ramesh Patel"
               value={name}

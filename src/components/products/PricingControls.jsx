@@ -17,8 +17,9 @@ import StockIssueBadges from './StockIssueBadges';
 import {stockAttention} from '../../services/stockPresentation';
 import ModalPortal from '../ui/ModalPortal';
 import { marginPolicyAffectsProduct, normalizeMarginCandidate } from '../../services/marginImpact';
+import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 
-export function MarginPolicyEditor({ scope, label='Minimum gross margin', inherited='', variant='section' }) {
+export function MarginPolicyEditor({ scope, label='Minimum gross margin', inherited='', variant='section', onNotice }) {
   const { can }=useAuth(),{policies,perform}=usePricing();
   const saved=policies[scope]?.minimum;
   const {categories}=useData();
@@ -29,7 +30,9 @@ export function MarginPolicyEditor({ scope, label='Minimum gross margin', inheri
   const effective=inherited || (saved!=null ? `${saved}% - ${scope==='store'?'Store fallback':'Override'}` : parentMinimum!=null ? `${parentMinimum}% - ${categories.find(item=>item.id===category.parentId)?.name||'Parent category'}` : policies.store?.minimum!=null ? `${policies.store.minimum}% - Store fallback` : 'No minimum is configured');
   const [value,setValue]=useState(null),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[failure,setFailure]=useState(false),[impactPreview,setImpactPreview]=useState(null);
   const button=useRef(null);
+  const dialogRef=useRef(null),confirmRef=useRef(null);
   useEffect(()=>{if(!message||failure)return undefined;const timer=window.setTimeout(()=>setMessage(''),4500);return()=>window.clearTimeout(timer);},[message,failure]);
+  useModalFocusTrap(Boolean(impactPreview&&onNotice),()=>{if(!busy)setImpactPreview(null);},dialogRef,confirmRef);
   if (!can('margin_manage') && !can('margin_view')) return null;
   function policyName(source){
     if(source==='store')return 'Store fallback';
@@ -86,7 +89,9 @@ export function MarginPolicyEditor({ scope, label='Minimum gross margin', inheri
       const stocked=impactPreview.rows.filter(row=>row.quantity>0&&!row.priceMissing);
       for(const row of stocked)await perform({action:'approveStock',productId:row.id});
       const unpriced=impactPreview.rows.filter(row=>row.quantity>0&&row.priceMissing).length;
-      setMessage(unpriced?`${result.message} ${unpriced} affected product${unpriced===1?'':'s'} still need a selling price before stock can be reviewed for sale.`:result.message);setImpactPreview(null);
+      const notice=unpriced?`${result.message} ${unpriced} affected product${unpriced===1?'':'s'} still need a selling price before stock can be reviewed for sale.`:result.message;
+      if(onNotice)onNotice(notice);else setMessage(notice);
+      setImpactPreview(null);
     }catch(error){setFailure(true);setMessage(error.message);}
     finally{setBusy(false);}
   }
@@ -99,7 +104,7 @@ export function MarginPolicyEditor({ scope, label='Minimum gross margin', inheri
   </div>;
   const impactDialog = impactPreview && <ModalPortal onClose={()=>{if(!busy)setImpactPreview(null);}}>
     <div className="fixed inset-0 z-[100] bg-slate-900/45 backdrop-blur-xs p-4 flex items-center justify-center" onKeyDown={event=>{if(event.key==='Escape'&&!busy)setImpactPreview(null);}}>
-      <section role="dialog" aria-modal="true" aria-labelledby="margin-impact-title" className="bg-white rounded-2xl shadow-2xl ring-1 ring-slate-200 w-full max-w-6xl max-h-[90vh] flex flex-col overflow-hidden">
+      <section ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="margin-impact-title" className="bg-white rounded-2xl shadow-2xl ring-1 ring-slate-200 w-full max-w-6xl max-h-[90vh] flex flex-col overflow-hidden">
         <header className="px-6 py-5 border-b border-slate-200 bg-gradient-to-r from-blue-50 via-white to-indigo-50">
           <div className="flex items-start gap-3">
             <span className="mt-0.5 grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-blue-100 text-blue-700" aria-hidden="true">
@@ -131,7 +136,7 @@ export function MarginPolicyEditor({ scope, label='Minimum gross margin', inheri
         </div>
         <footer className="px-5 py-4 border-t flex justify-end gap-2">
           <Button variant="secondary" disabled={busy} onClick={()=>setImpactPreview(null)}>Cancel</Button>
-          <Button disabled={busy||impactPreview.blocked} onClick={save}>{busy?'Saving…':'Confirm margin policy'}</Button>
+          <Button ref={confirmRef} disabled={busy||impactPreview.blocked} onClick={save}>{busy?'Saving…':'Confirm margin policy'}</Button>
         </footer>
       </section>
     </div>
@@ -151,7 +156,7 @@ export function MarginPolicyEditor({ scope, label='Minimum gross margin', inheri
   </section>;
 }
 
-export function ProductPricingPanel({product,categories=[],compact=false,renderReceipts}) {
+export function ProductPricingPanel({product,categories=[],compact=false,renderReceipts,onNotice}) {
   const {can}=useAuth(),{prices,policies,perform,stockInputs}=usePricing();
   const views=usePricingViews(),view=views.find(row=>row.product.id===product.id)?.view,current=prices[product.id];
   const [value,setValue]=useState(''),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[failure,setFailure]=useState(false),[confirmation,setConfirmation]=useState(null),[saveError,setSaveError]=useState('');
@@ -172,7 +177,7 @@ export function ProductPricingPanel({product,categories=[],compact=false,renderR
     const latest=previewPrice(view,product,confirmation.candidate,stockInputs?.date,policies.store?.minimum??null);
     if(latest.error||!latest.canSave){setSaveError(latest.error||'Resolve the stock issues shown above before saving.');return;}
     inFlight.current=true;setBusy(true);setSaveError('');
-    try{const result=await perform({action:'setPrice',productId:product.id,price:confirmation.candidate,expectedVersion:confirmation.expectedVersion});setFailure(false);setMessage(result.message);setValue('');setConfirmation(null);}
+    try{const result=await perform({action:'setPrice',productId:product.id,price:confirmation.candidate,expectedVersion:confirmation.expectedVersion});setFailure(false);if(onNotice)onNotice(result.message);else setMessage(result.message);setValue('');setConfirmation(null);}
     catch(error){setSaveError(error.message);}
     finally{inFlight.current=false;setBusy(false);}
   }
@@ -188,7 +193,7 @@ export function ProductPricingPanel({product,categories=[],compact=false,renderR
     </section>}
     {renderReceipts?.(null)}
     {can('selling_price_view')&&<section className="pricing-history-section" aria-label="Price history"><h3>Price history</h3>{current?.history?.length>0?<TableScroll><Table><thead><tr><th>Previous selling price</th><th>Date</th></tr></thead><tbody>{current.history.slice().reverse().map((entry,index)=><tr key={index}><td className="font-semibold">₹{(entry.pricePaise/100).toFixed(2)}</td><td>{entry.approvedAt?.slice(0,16).replace('T',' ')||'Not recorded'}</td></tr>)}</tbody></Table></TableScroll>:<p className="stock-help">No previous price changes.</p>}</section>}
-    {(can('margin_view')||can('margin_manage'))&&<MarginPolicyEditor key={`product_${product.id}`} variant="panel" scope={`product_${product.id}`} label="Margin policy" inherited={rule.minimum==null?'No minimum is configured':`${rule.minimum}% · ${rule.source==='store'?'Store rule':rule.source.startsWith('product_')?'Product override':'Category rule'}`}/>}
+    {(can('margin_view')||can('margin_manage'))&&<MarginPolicyEditor key={`product_${product.id}`} variant="panel" scope={`product_${product.id}`} label="Margin policy" inherited={rule.minimum==null?'No minimum is configured':`${rule.minimum}% · ${rule.source==='store'?'Store rule':rule.source.startsWith('product_')?'Product override':'Category rule'}`} onNotice={onNotice}/>}
     {confirmation&&impact&&<PriceChangeDialog product={product} view={view} impact={impact} currentPrice={current?.pricePaise} busy={busy} priceChanged={priceChanged} error={saveError} onClose={closeConfirmation} onConfirm={savePrice}/>}
   </>;
 }

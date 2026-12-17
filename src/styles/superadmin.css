@@ -135,8 +135,9 @@
 .sa-count-pill { padding: 3px 8px; border-radius: 14px; background: #24334a; color: #aebdd2; font-size: 11px; font-weight: 650; }
 .sa-icon-button { display: grid; width: 34px; height: 34px; place-items: center; border: 1px solid var(--sa-line); border-radius: 9px; background: #17253a; color: #a2b2c8; }
 .sa-icon-button .icon { width: 16px; }
-.sa-table-tools { display: flex; align-items: center; gap: 9px; padding: 0 18px 14px; }
-.sa-table-tools .search-field { width: var(--list-search-width); min-width: 180px; max-width: 100%; flex: 0 1 var(--list-search-width); }
+.sa-table-tools { display: flex; align-items: center; gap: 18px; padding: 0 18px 14px; }
+.sa-table-tools .search-field { width: min(100%, 400px); min-width: 180px; max-width: 400px; flex: 0 1 400px; margin-right: auto; }
+.sa-table-filters { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin-left: auto; flex: 0 0 auto; }
 .sa-table-tools .search-icon { left: 11px; color: #8497b2; }
 .sa-table-tools .search-input { height: 38px; min-height: 38px; border: 1px solid var(--sa-line); border-radius: 9px; background: #0f1929; color: #e3eaf4; font: inherit; font-size: 12px; }
 .sa-table-tools .search-input::placeholder { color: #788ba5; }
@@ -308,8 +309,9 @@
   .sa-overview-actions { grid-template-columns: 1fr; }
   .sa-overview-action { flex-wrap: wrap; }
   .sa-overview-action button { margin-left: auto; }
-  .sa-table-tools { padding: 0 14px 12px; }
-  .sa-table-tools .search-field { flex-basis: 100%; }
+  .sa-table-tools { padding: 0 14px 12px; flex-wrap: wrap; }
+  .sa-table-tools .search-field { flex-basis: 100%; max-width: 100%; }
+  .sa-table-filters { width: 100%; margin-left: 0; justify-content: flex-end; }
   .sa-detail-content { padding: 16px; }
   .sa-store-detail-modal > header { padding: 16px; }
   .sa-detail-grid { grid-template-columns: 1fr; }

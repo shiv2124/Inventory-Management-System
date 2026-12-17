@@ -89,6 +89,13 @@ export default function CreatePOModal({ isOpen, onClose, sourcePR = null, onPrep
     !orderItems.some(item => item.productId === p.id) &&
     (!productSearch.trim() || [p.name, p.barcode, p.sku, p.brand].some(value => value?.toLowerCase().includes(productSearch.toLowerCase()))));
   const { activeIndex, setHighlightedIndex, listRef, onKeyDown: handleProductKeyDown } = useProductPickerKeyboard(isSearchOpen, setIsSearchOpen, availableProducts.slice(0, 10), handleAddProduct);
+  function focusAfterProductSearch(){if(orderItems[0])quantityRefs.current[orderItems[0].productId]?.focus();else submitRef.current?.focus();}
+  function focusAfterItemCost(productId){const index=orderItems.findIndex(item=>item.productId===productId),next=orderItems[index+1];if(next)quantityRefs.current[next.productId]?.focus();else submitRef.current?.focus();}
+  function handleSearchKeyDown(event){
+    if(linkedPR&&event.key==='Enter'&&!event.nativeEvent?.isComposing){event.preventDefault();focusAfterProductSearch();return;}
+    if(event.key==='Enter'&&!event.nativeEvent?.isComposing&&!availableProducts.length){event.preventDefault();submitRef.current?.focus();return;}
+    handleProductKeyDown(event);
+  }
 
   useEffect(() => {
     const input = quantityRefs.current[pendingQuantityRef.current];
@@ -286,9 +293,8 @@ export default function CreatePOModal({ isOpen, onClose, sourcePR = null, onPrep
                 </div>
               ) : (
                 <Select
-                  autoFocus
                   ref={supplierRef}
-                  onSelectAndNext={() => deliveryNotesRef.current?.focus()}
+                  onSelectAndNext={() => dateRef.current?.focus()}
                   value={selectedSupplierId}
                   onChange={e => { setSelectedSupplierId(e.target.value); if (linkedPR) loadPR(linkedPR, e.target.value); }}
                   className="form-select w-full"
@@ -313,15 +319,14 @@ export default function CreatePOModal({ isOpen, onClose, sourcePR = null, onPrep
                 Expected Delivery Date
               </label>
               <DatePicker
-                onKeyDown={event => {
-                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                    event.preventDefault();
-                    deliveryNotesRef.current?.focus();
-                  }
-                }}
+                ref={dateRef}
+                native
+                keyboardNavigation
+                onSelectNext={() => deliveryNotesRef.current?.focus()}
                 value={expectedDate}
                 min={deviceToday}
                 className="w-full"
+                ariaLabel="Expected delivery date"
                 onChange={e => { setExpectedDate(e.target.value); setError(''); }}
               />
             </div>
@@ -366,8 +371,10 @@ export default function CreatePOModal({ isOpen, onClose, sourcePR = null, onPrep
                   value={productSearch}
                   role="combobox" aria-expanded={isSearchOpen} aria-controls="po-product-options" aria-autocomplete="list"
                   aria-activedescendant={isSearchOpen && availableProducts[activeIndex] ? `po-product-option-${activeIndex}` : undefined}
-                  onKeyDown={handleProductKeyDown}
-                  onClick={() => { setHighlightedIndex(0); setIsSearchOpen(true); }}
+                  onKeyDown={handleSearchKeyDown}
+                  readOnly={!!linkedPR}
+                  placeholder={linkedPR?'Approved PR products are already included':'Search catalog by name, barcode, SKU, brand...'}
+                  onClick={() => { if(!linkedPR){setHighlightedIndex(0); setIsSearchOpen(true);} }}
                   onBlur={() => setTimeout(() => setIsSearchOpen(false), 200)}
                   onChange={e => {
                     setProductSearch(e.target.value);
@@ -485,7 +492,7 @@ export default function CreatePOModal({ isOpen, onClose, sourcePR = null, onPrep
                           <NumberInput
                             ref={node => { costRefs.current[item.productId] = node; }}
                             
-                            onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); submitRef.current?.focus(); } }}
+                            onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); focusAfterItemCost(item.productId); } }}
                             min="0.01"
                             step="0.01"
                             value={item.unitCost}

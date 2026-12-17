@@ -236,3 +236,28 @@ test('supplier phone, GST and address have backend limits for the owner too',asy
  for(const bad of [{phone:'+91987654321'},{gstin:'24AAACN1234F1Z'},{address:'A'.repeat(251)}])await denied(updateDoc(doc(owner,'suppliers','supplier'),bad));
  await updateDoc(doc(owner,'suppliers','supplier'),{phone:'+919876543210',gstin:'24AAACN1234F1Z5',address:'Valid address'});
 });
+
+test('platform onboarding can atomically create a store and its first admin',async()=>{
+ const platform=client('platform-admin');
+ // Legacy platform admins created before isActive was introduced remain
+ // authorized; an explicit isActive:false still disables them.
+ await seed('users/platform-admin',{name:'Platform Admin',email:'platform@example.com',accountType:'SUPER_ADMIN'});
+ const store='onboarding-rules-regression',adminUid='onboarded-admin',timestamp='2026-12-17T00:00:00.000Z';
+ const role={id:'role_admin',name:'Store Admin',description:'Administrator for this store only',isSystem:true,permissions:SYSTEM_PERMISSIONS.map(permission=>permission.id)};
+ const profile={name:'Store Admin',email:'new-admin@example.com',roleId:'role_admin',storeId:store,isActive:true,status:'ACTIVE',emailVerificationRequired:true,createdBy:'Platform Admin',createdByUid:'platform-admin',createdAt:timestamp};
+ const batch=writeBatch(platform);
+ batch.set(firestoreDoc(platform,'stores',store),{name:'Regression Store',status:'ACTIVE',initialMinimumMargin:5,createdAt:timestamp,createdByUid:'platform-admin'});
+ batch.set(firestoreDoc(platform,'stores',store,'margin_policies','store'),{minimum:5,updatedBy:'platform-admin',updatedAt:timestamp});
+ batch.set(firestoreDoc(platform,'stores',store,'margin_policy_versions','store'),{version:timestamp,configured:true});
+ batch.set(firestoreDoc(platform,'stores',store,'margin_policy_versions','__epoch'),{version:timestamp,configured:false});
+ batch.set(firestoreDoc(platform,'store_accounts',store),{contactName:'Store Admin',contactEmail:'new-admin@example.com',contactPhone:'',businessType:'',shopProfile:{legalName:'',email:'new-admin@example.com',phone:'',address:'',gstin:''},onboardingStatus:'IN_PROGRESS',notes:'',createdAt:timestamp,updatedAt:timestamp});
+ batch.set(firestoreDoc(platform,'stores',store,'roles',role.id),role);
+ batch.set(firestoreDoc(platform,'stores',store,'role_usage',role.id),{count:1,lastUserId:adminUid});
+ for(const key of roleIdentityKeys(role))batch.set(firestoreDoc(platform,'stores',store,'role_keys',key),{roleId:role.id});
+ batch.set(firestoreDoc(platform,'users',adminUid),profile);
+ batch.set(firestoreDoc(platform,'store_memberships',adminUid),{storeId:store,roleId:role.id,isActive:true,status:'ACTIVE',updatedAt:timestamp});
+ await batch.commit();
+
+ await seed('users/disabled-platform',{name:'Disabled Platform Admin',email:'disabled@example.com',accountType:'SUPER_ADMIN',isActive:false});
+ await denied(getDocs(collection(client('disabled-platform'),'stores')));
+});

@@ -39,7 +39,10 @@ service cloud.firestore {
     function isSuperAdmin() {
       return signedIn() && exists(profilePath())
         && myProfile().get('accountType', '') == 'SUPER_ADMIN'
-        && myProfile().get('isActive', false) == true;
+        // Older manually provisioned platform-admin profiles may not have
+        // an isActive field. Treat a missing flag as active, while preserving
+        // an explicit false as a revocation.
+        && myProfile().get('isActive', true) == true;
     }
 
     function isProfileActive(p) {

@@ -12,7 +12,6 @@ import {
   signOut, 
   onAuthStateChanged,
   sendPasswordResetEmail,
-  sendEmailVerification,
   createUserWithEmailAndPassword,
   deleteUser as deleteAuthUser
 } from 'firebase/auth';
@@ -69,7 +68,7 @@ export function AuthProvider({ children }) {
         async (userSnap) => {
           if (!userSnap.exists()) {
             console.warn('User has auth credentials but no profile in Firestore. Signing out.');
-            setAuthError('Account profile not found or has been deleted. Please contact the Store Owner.');
+            setAuthError('Unable to sign in. Check your account or contact your administrator.');
             await signOut(auth);
             setCurrentUser(null);
             clearTenantProfile();
@@ -82,17 +81,6 @@ export function AuthProvider({ children }) {
           const profileData = userSnap.data();
           setTenantProfile(profileData);
 
-          if (profileData.emailVerificationRequired === true && !firebaseUser.emailVerified) {
-            setAuthError('Verify this email address using the link we sent before signing in.');
-            await signOut(auth);
-            setCurrentUser(null);
-            clearTenantProfile();
-            setRoles(INITIAL_ROLES);
-            setUsers([]);
-            setAuthLoading(false);
-            return;
-          }
-
           // Check if the account is deactivated (Super Admin is always active)
           const isUserActive =
             profileData.accountType === 'SUPER_ADMIN' || profileData.roleId === 'role_admin' ||
@@ -103,7 +91,7 @@ export function AuthProvider({ children }) {
 
           if (!isUserActive) {
             console.warn('Account is deactivated. Signing out.');
-            setAuthError('This account has been deactivated. Please contact the Store Owner.');
+            setAuthError('Account unavailable. Contact your administrator.');
             await signOut(auth);
             setCurrentUser(null);
             setRoles(INITIAL_ROLES);
@@ -114,7 +102,7 @@ export function AuthProvider({ children }) {
 
           setAuthError('');
           if (profileData.accountType !== 'SUPER_ADMIN' && !getActiveStoreId()) {
-            setAuthError('Store membership is missing. Please contact the Super Admin.');
+            setAuthError('Unable to sign in. Contact your administrator.');
             clearTenantProfile();
             await signOut(auth);
             setCurrentUser(null);
@@ -124,7 +112,7 @@ export function AuthProvider({ children }) {
           if (profileData.accountType !== 'SUPER_ADMIN') {
             const storeSnap = await getDoc(tenantDoc(db, 'stores', profileData.storeId));
             if (!storeSnap.exists() || storeSnap.data()?.status !== 'ACTIVE') {
-              setAuthError('This store is not active. Please contact the Super Admin.');
+              setAuthError('Unable to sign in. Contact your administrator.');
               clearTenantProfile();
               await signOut(auth);
               setCurrentUser(null);
@@ -146,7 +134,7 @@ export function AuthProvider({ children }) {
         (err) => {
           clearTenantProfile();
           console.error('Error listening to user profile:', err);
-          setAuthError('Unable to verify your account profile. Please try again.');
+          setAuthError('Unable to sign in. Please try again or contact your administrator.');
           setCurrentUser(null);
           setRoles(INITIAL_ROLES);
           setUsers([]);
@@ -272,18 +260,12 @@ export function AuthProvider({ children }) {
       // Verify the profile exists and is active
       const userSnap = await getDoc(tenantDoc(db, 'users', uid));
       if (!userSnap.exists()) {
-        const msg = 'Account profile not found or has been deleted. Please contact the Store Owner.';
+        const msg = 'Invalid email or password.';
         setAuthError(msg);
         await signOut(auth);
         return { success: false, message: msg };
       }
       const data = userSnap.data();
-      if (data.emailVerificationRequired === true && !userCredential.user.emailVerified) {
-        const msg = 'Email verification is required. Open the verification link sent to this address, then sign in again.';
-        setAuthError(msg);
-        await signOut(auth);
-        return { success: false, message: msg };
-      }
       // Super Admin is always active; for staff, deactivated isActive === false always blocks login
       const isUserActive =
         data.accountType === 'SUPER_ADMIN' || data.roleId === 'role_admin' ||
@@ -293,7 +275,7 @@ export function AuthProvider({ children }) {
             data.status === 'ACTIVE'));
 
       if (!isUserActive) {
-        const msg = 'This account has been deactivated. Please contact the Store Owner.';
+        const msg = 'Account unavailable. Contact your administrator.';
         setAuthError(msg);
         await signOut(auth);
         return { success: false, message: msg };
@@ -301,7 +283,7 @@ export function AuthProvider({ children }) {
 
       setTenantProfile(data);
       if (data.accountType !== 'SUPER_ADMIN' && !getActiveStoreId()) {
-        const msg = 'Store membership is missing. Please contact the Super Admin.';
+        const msg = 'Unable to sign in. Contact your administrator.';
         setAuthError(msg);
         clearTenantProfile();
         await signOut(auth);
@@ -310,7 +292,7 @@ export function AuthProvider({ children }) {
       if (data.accountType !== 'SUPER_ADMIN') {
         const storeSnap = await getDoc(tenantDoc(db, 'stores', data.storeId));
         if (!storeSnap.exists() || storeSnap.data()?.status !== 'ACTIVE') {
-          const msg = 'This store is not active. Please contact the Super Admin.';
+          const msg = 'Unable to sign in. Contact your administrator.';
           setAuthError(msg);
           clearTenantProfile();
           await signOut(auth);
@@ -344,20 +326,13 @@ export function AuthProvider({ children }) {
       return { success: true };
     } catch (error) {
       console.error('Login error:', error.code);
-      // Keep credential failures generic, but distinguish configuration and Firestore failures.
-      const msg = error.code === 'auth/operation-not-allowed'
-        ? 'Email and password sign-in is disabled for this Firebase project. Enable the Email/Password provider in Firebase Authentication.'
-        : error.code === 'auth/network-request-failed'
-          ? 'Could not reach Firebase Authentication. Check your internet connection and try again.'
+      const msg = error.code === 'auth/network-request-failed' || error.code === 'unavailable' || error.code === 'firestore/unavailable'
+        ? 'Connection problem. Check your internet and try again.'
+        : error.code === 'permission-denied' || error.code === 'firestore/permission-denied'
+          ? 'Unable to sign in. Contact your administrator.'
           : error.code === 'auth/too-many-requests'
-            ? 'Firebase temporarily blocked sign-in attempts. Wait a little and try again.'
-            : error.code === 'auth/user-disabled'
-              ? 'This Firebase Authentication account is disabled. Contact the Super Admin.'
-              : error.code === 'permission-denied' || error.code === 'firestore/permission-denied'
-                ? 'Password sign-in may have succeeded, but Firestore denied access to the account profile. Check that this app uses the intended 2.0 Firebase project and that its Firestore rules are deployed.'
-                : error.code === 'unavailable' || error.code === 'firestore/unavailable'
-                  ? 'Firebase Firestore is temporarily unavailable. Check your connection and try again.'
-                  : 'Invalid email or password.';
+            ? 'Sign-in temporarily unavailable. Try again later.'
+            : 'Invalid email or password.';
       setAuthError(msg);
       return { success: false, message: msg };
     }
@@ -371,23 +346,17 @@ export function AuthProvider({ children }) {
       const firebaseUser = credential.user;
       const userSnap = await getDoc(tenantDoc(db, 'users', firebaseUser.uid));
       if (!userSnap.exists()) {
-        const msg = 'No PulseStore account found for this Google account. Contact your Super Admin.';
+        const msg = 'Google account not registered.';
         setAuthError(msg);
         await signOut(auth);
         return { success: false, message: msg };
       }
 
       const data = userSnap.data();
-      if (data.emailVerificationRequired === true && !firebaseUser.emailVerified) {
-        const msg = 'Verify this email address before signing in.';
-        setAuthError(msg);
-        await signOut(auth);
-        return { success: false, message: msg };
-      }
       const isUserActive = data.accountType === 'SUPER_ADMIN' || data.roleId === 'role_admin' ||
         (data.isActive !== false && (data.isActive === true || data['isActive '] === true || data.status === 'ACTIVE'));
       if (!isUserActive) {
-        const msg = 'This account has been deactivated. Please contact the Store Owner.';
+        const msg = 'Account unavailable. Contact your administrator.';
         setAuthError(msg);
         await signOut(auth);
         return { success: false, message: msg };
@@ -395,7 +364,7 @@ export function AuthProvider({ children }) {
 
       setTenantProfile(data);
       if (data.accountType !== 'SUPER_ADMIN' && !getActiveStoreId()) {
-        const msg = 'Store membership is missing. Please contact the Super Admin.';
+        const msg = 'Unable to sign in. Contact your administrator.';
         clearTenantProfile();
         setAuthError(msg);
         await signOut(auth);
@@ -404,7 +373,7 @@ export function AuthProvider({ children }) {
       if (data.accountType !== 'SUPER_ADMIN') {
         const storeSnap = await getDoc(tenantDoc(db, 'stores', data.storeId));
         if (!storeSnap.exists() || storeSnap.data()?.status !== 'ACTIVE') {
-          const msg = 'This store is not active. Please contact the Super Admin.';
+          const msg = 'Unable to sign in. Contact your administrator.';
           clearTenantProfile();
           setAuthError(msg);
           await signOut(auth);
@@ -424,14 +393,12 @@ export function AuthProvider({ children }) {
         }
       }
       const msg = error.code === 'auth/popup-closed-by-user'
-        ? 'Google sign-in was cancelled.'
-        : error.code === 'auth/popup-blocked'
-          ? 'Your browser blocked the Google sign-in window. Allow popups for this site and try again.'
-          : error.code === 'auth/unauthorized-domain'
-            ? 'This app domain is not authorized for Google sign-in in Firebase Authentication settings.'
-            : error.code === 'auth/account-exists-with-different-credential'
-              ? 'This email already has a password account. Sign in once with that email and password to link Google, then use Google next time.'
-              : `Google sign-in failed (${error.code || 'unknown error'}). Please try again.`;
+        ? 'Google sign-in cancelled.'
+        : error.code === 'auth/unauthorized-domain'
+          ? 'Google sign-in is unavailable for this domain.'
+          : error.code === 'auth/account-exists-with-different-credential'
+            ? 'This Google email uses password sign-in. Sign in with your password first.'
+            : 'Google sign-in failed. Please try again.';
       setAuthError(msg);
       return { success: false, message: msg };
     }
@@ -502,7 +469,6 @@ export function AuthProvider({ children }) {
     try {
       const credential = await createUserWithEmailAndPassword(secondaryAuth, email, temporaryPassword);
       createdAuthUser = credential.user;
-      await sendEmailVerification(createdAuthUser);
       const storeId = `store_${crypto.randomUUID()}`;
       const adminRole = { ...INITIAL_ROLES[0], name: 'Store Admin', description: 'Administrator for this store only' };
       const timestamp = new Date().toISOString();
@@ -513,7 +479,6 @@ export function AuthProvider({ children }) {
         storeId,
         isActive: true,
         status: 'ACTIVE',
-        emailVerificationRequired: true,
         createdBy: currentUser.name || 'Super Admin',
         createdByUid: currentUser.uid,
         createdAt: timestamp
@@ -556,7 +521,7 @@ export function AuthProvider({ children }) {
       await batch.commit();
       committed = true;
       try { await signOut(secondaryAuth); } catch { /* The primary session remains the signed-in Super Admin. */ }
-      return { success: true, storeId, message: `${cleanStoreName} and its Store Admin account were created. A verification email was sent to ${email}; the Store Admin must verify it before signing in.` };
+      return { success: true, storeId, message: `${cleanStoreName} and its Store Admin account were created. The Store Admin can now sign in.` };
     } catch (error) {
       if (committed) return { success: true, message: `${cleanStoreName} was created, but secondary sign-out needs a refresh.` };
       if (createdAuthUser) {
@@ -566,7 +531,7 @@ export function AuthProvider({ children }) {
       const message = error.code === 'auth/email-already-in-use'
         ? 'An account with this email already exists. Use a different Store Admin email.'
         : error.message || 'Could not create the store. No store data was written.';
-      return { success: false, message };
+      return { success: false, message, ...(error.code === 'auth/email-already-in-use' ? { field: 'adminEmail' } : {}) };
     }
   }
 
@@ -633,8 +598,6 @@ export function AuthProvider({ children }) {
         }
       }
 
-      if (!authUserForCleanup.emailVerified) await sendEmailVerification(authUserForCleanup);
-
       await signOut(secondaryAuth);
 
       // 3. Build the Firestore business profile (NO PASSWORDS STORED!)
@@ -646,7 +609,6 @@ export function AuthProvider({ children }) {
         storeId: creatorUser?.storeId,
         isActive: isCreatorAdmin ? true : false,
         status: isCreatorAdmin ? 'ACTIVE' : 'PENDING_APPROVAL',
-        emailVerificationRequired: true,
         createdBy: creatorUser?.name || 'Store Owner',
         createdByUid: callerUid,
         createdAt: new Date().toISOString()
@@ -684,13 +646,13 @@ export function AuthProvider({ children }) {
         }
         return { 
           success: true, 
-          message: `Account proposed for "${createdProfile.name}" and sent to Store Owner for approval. A verification email was sent; the user must verify it before signing in.`
+          message: `Account proposed for "${createdProfile.name}" and sent to Store Owner for approval.`
         };
       }
 
       return { 
         success: true, 
-        message: `Staff member "${createdProfile.name}" created. A verification email was sent; the user must verify it before signing in.`
+        message: `Staff member "${createdProfile.name}" created.`
       };
     } catch (error) {
       console.error('Error creating staff account:', error);

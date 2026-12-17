@@ -371,7 +371,7 @@ export function AuthProvider({ children }) {
       const firebaseUser = credential.user;
       const userSnap = await getDoc(tenantDoc(db, 'users', firebaseUser.uid));
       if (!userSnap.exists()) {
-        const msg = 'Google sign-in succeeded, but this email is not registered for PulseStore. Ask your Super Admin to add your account.';
+        const msg = 'No PulseStore account found for this Google account. Contact your Super Admin.';
         setAuthError(msg);
         await signOut(auth);
         return { success: false, message: msg };

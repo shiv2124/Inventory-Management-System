@@ -286,8 +286,9 @@ export default function CreatePOModal({ isOpen, onClose, sourcePR = null, onPrep
                 </div>
               ) : (
                 <Select
+                  autoFocus
                   ref={supplierRef}
-                  onSelectAndNext={() => dateRef.current?.focus()}
+                  onSelectAndNext={() => deliveryNotesRef.current?.focus()}
                   value={selectedSupplierId}
                   onChange={e => { setSelectedSupplierId(e.target.value); if (linkedPR) loadPR(linkedPR, e.target.value); }}
                   className="form-select w-full"

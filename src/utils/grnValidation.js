@@ -18,12 +18,13 @@ export function grnEntryIssue({ invoiceNumber, invoiceDate, receivedItems = [] }
       for (const group of item.expiryGroups) {
         if (!Number.isSafeInteger(Number(group.quantity)) || Number(group.quantity) <= 0) return issue('Each expiry group must contain a positive whole quantity.');
         if ('mrp' in group && (!Number.isFinite(Number(group.mrp)) || Number(group.mrp) <= 0)) return issue('Enter the printed MRP for every accepted group.');
-        if (group.expiryDate && !validDate(group.expiryDate)) return issue('Enter a valid expiry date, or leave it blank for goods without expiry.');
+        if (!group.expiryDate) return issue('Enter the expiry date for every accepted stock group.');
+        if (!validDate(group.expiryDate)) return issue('Enter a valid expiry date.');
         if (group.expiryDate && group.expiryDate < localDateInputMinimum()) return issue('Expiry date cannot be in the past.');
       }
       if (item.expiryGroups.reduce((sum, group) => sum + Number(group.quantity), 0) !== Number(item.receivedQty)) return issue('Expiry-group quantities must equal the accepted quantity.');
     }
-    if (item.expiryDate && !validDate(item.expiryDate)) return { field: 'expiryDate', productId: item.productId, message: 'Enter a valid expiry date or leave it blank.' };
+    if (item.expiryDate && !validDate(item.expiryDate)) return { field: 'expiryDate', productId: item.productId, message: 'Enter a valid expiry date.' };
   }
   if (!receivedItems.some(item => Number(item.receivedQty) > 0 || Number(item.damagedQty) > 0)) return { field: 'receivedQty', productId: receivedItems[0]?.productId, message: 'Enter at least one accepted or damaged unit.' };
   return null;

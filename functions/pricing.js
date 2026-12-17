@@ -82,7 +82,7 @@ export async function handleInventoryAction(db, uid, data) {
     if (scope !== 'store' && !/^(product|category)_[\w-]+$/.test(scope)) fail('Invalid margin scope.');
     const minimum = data.minimum === '' || data.minimum === null ? null : Number(data.minimum);
     if (minimum !== null && (!Number.isFinite(minimum) || minimum < 0 || minimum >= 100)) fail('Minimum margin must be from 0 to less than 100%.', 'invalid-argument');
-    if (scope === 'store' && minimum === null) fail('Store minimum margin is required. Enter a value before saving.', 'invalid-argument');
+    if (scope === 'store' && (minimum === null || minimum <= 0)) fail('Store minimum margin must be greater than 0%.', 'invalid-argument');
     if (scope !== 'store') {
       const kind = scope.startsWith('product_') ? 'products' : 'categories';
       const target = await db.doc(`${kind}/${scope.slice(scope.indexOf('_') + 1)}`).get();
@@ -256,6 +256,9 @@ async function inspectStock(db, actor, productId) {
 
 async function receive(db, actor, data) {
   requirePerm(actor, 'grn_create'); requirePerm(actor, 'mrp_record');
+  // The receiving projection intentionally omits costs. Without the explicit
+  // cost permission the client cannot validate MRP against the PO safely.
+  if (db.redactsPurchaseCosts && !may(actor, 'products_view_cost')) fail('Receiving requires the products_view_cost permission so MRP can be checked against the purchase cost. Ask an administrator to add this permission to your receiving role.', 'permission-denied');
   const operationId = identifier(data.operationId), poId = identifier(data.poId);
   if (!String(data.invoiceNumber || '').trim()) fail('Enter the supplier invoice number.');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(data.invoiceDate || '') || Number.isNaN(Date.parse(data.invoiceDate)) || new Date(data.invoiceDate+'T00:00:00Z').toISOString().slice(0,10)!==data.invoiceDate) fail('Enter a valid invoice date.');
@@ -275,7 +278,7 @@ async function receive(db, actor, data) {
     for (const input of data.receivedItems) {
       const productId = identifier(input.productId), order = po.items.find(i => i.productId === productId);
       if (!order || seen.has(productId)) fail('Invalid or repeated product.'); seen.add(productId);
-      if (!db.redactsPurchaseCosts && purchaseCostIssue(order.unitCost)) fail('The PO purchase cost must be greater than zero before receiving stock.');
+      if (purchaseCostIssue(order.unitCost)) fail('The PO purchase cost is unavailable or invalid. Ask a purchasing manager to verify the PO before receiving this delivery.');
       const accepted = Number(input.receivedQty), damaged = Number(input.damagedQty);
       if (![accepted,damaged].every(q => Number.isSafeInteger(q) && q >= 0) || accepted + damaged > order.orderQty - (order.receivedQty || 0)) fail('Accepted plus damaged quantity exceeds the outstanding quantity.');
       if (!Array.isArray(input.expiryGroups) || input.expiryGroups.length > accepted) fail('Enter quantity groups for accepted units.');
@@ -295,8 +298,9 @@ async function receive(db, actor, data) {
       const nextGroups = structuredClone(existing.data()?.groups || {}), nextLayers = structuredClone(cost.data()?.layers || {});
       const allocations = [];
       for (const group of groups) {
-        if (product.data().expiryRequired && !group.expiryDate) fail('Expiry date is required for this product.');
+        if (!group.expiryDate) fail('Expiry date is required for every accepted stock group.');
         if (!group.mrpPaise) fail('Enter the printed MRP for accepted stock.');
+        if (group.mrpPaise < cents(order.unitCost)) fail('Printed MRP cannot be lower than the purchase cost for this PO. Check the package label.');
         const layerId = await hash([grnRef.id,group.id]);
         const skuPrefix = String(product.data().sku || productId).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12) || 'PRODUCT';
         const batchNumber = `B-${skuPrefix}-${group.id.slice(-10).toUpperCase()}`;

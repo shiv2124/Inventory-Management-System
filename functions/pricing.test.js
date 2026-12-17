@@ -151,7 +151,9 @@ test('bad GRN totals, zero MRP, invalid dates and self-receiving fail without pa
 test('accepted GRN batches always require a printed MRP, including products marked MRP-optional', async () => {
   const db = fixture();
   db.put('products/water', { ...db.read('products/water'), mrpRequired: false });
-  await assert.rejects(handleInventoryAction(db, 'receiver', receive('missing-mrp', 20, 0, [{ quantity: 20, mrp: '', expiryDate: '' }])), /printed MRP/);
+  await assert.rejects(handleInventoryAction(db, 'receiver', receive('missing-mrp', 20, 0, [{ quantity: 20, mrp: '', expiryDate: '2030-06-01' }])), /printed MRP/);
+  await assert.rejects(handleInventoryAction(db, 'receiver', receive('mrp-below-cost', 20, 0, [{ quantity: 20, mrp: 39, expiryDate: '2030-06-01' }])), /MRP cannot be lower than the purchase cost/);
+  await assert.rejects(handleInventoryAction(db, 'receiver', receive('missing-expiry', 20, 0, [{ quantity: 20, mrp: 50, expiryDate: '' }])), /Expiry date is required/);
   assert.equal(db.read('products/water').stockQuantity, 0);
   assert.equal(db.read('batch_stock/water'), undefined);
 });

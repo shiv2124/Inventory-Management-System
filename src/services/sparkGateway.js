@@ -1,7 +1,7 @@
 import {payloadIssue} from '../../functions/fieldPolicy.js';
 import { receiptLayerUnitCostPaise } from '../../functions/purchaseCost.js';
 import {loadPricingMetadata,transactionDocumentReader} from './pricingMetadata.js';
-import {getDoc,getDocs,query,where,runTransaction,setDoc} from 'firebase/firestore';
+import {getDoc,getDocs,query,where,runTransaction,setDoc,updateDoc} from 'firebase/firestore';
 import {tenantCollection as collection,tenantDoc as doc} from './tenantFirestore.js';
 import {handleInventoryAction} from '../../functions/pricing.js';
 import {handleSalesAction} from '../../functions/sales.js';
@@ -94,6 +94,10 @@ export function createSparkGateway(db,getUid){
       }
       if(name==='purchase_orders'){
         const publicPO=await readRaw(`purchase_order_receiving/${id}`,tx);
+        if((action==='receive'&&can('products_view_cost'))||can('products_view_cost')){
+          const privatePO=await readRaw(path,tx);
+          if(privatePO)return {...privatePO,...(publicPO?{status:publicPO.status,totalReceivedQty:publicPO.totalReceivedQty,items:privatePO.items.map(line=>({...line,...(publicPO.items.find(i=>i.productId===line.productId)||{})}))}:{})};
+        }
         if(action==='receive'||!can('products_view_cost'))return publicPO?{...publicPO,items:publicPO.items.map(i=>({...i,unitCost:0}))}:undefined;
         const privatePO=await readRaw(path,tx);return privatePO?{...privatePO,...(publicPO?{status:publicPO.status,totalReceivedQty:publicPO.totalReceivedQty,items:privatePO.items.map(line=>({...line,...(publicPO.items.find(i=>i.productId===line.productId)||{})}))}:{})}:undefined;
       }
@@ -115,7 +119,10 @@ export function createSparkGateway(db,getUid){
     }
     const directRead=async ref=>ref.query?{docs:(await list(ref.path)).map(row=>snapshot(`${ref.path}/${row.id}`,row))}:snapshot(ref.path,await read(ref.path));
     const store={redactsPurchaseCosts:true,doc:path=>({path,id:path.split('/').at(-1),get:()=>directRead({path}),set:async(value,options)=>setDoc(doc(db,path),value,options||{})}),collection:path=>({path,query:true,get:()=>directRead({path,query:true})})};
-    store.runTransaction=work=>runTransaction(db,async native=>{
+    store.runTransaction=work=>{
+      const deferredCheckoutRecords=[];
+      return runTransaction(db,async native=>{
+      deferredCheckoutRecords.length=0;
       const writes=[],saved=new Map();
       const get=async ref=>{
         if(ref.query){const rows=await list(ref.path);return {docs:rows.map(row=>snapshot(`${ref.path}/${row.id}`,row))};}
@@ -127,11 +134,13 @@ export function createSparkGateway(db,getUid){
       for(const entry of writes.filter(w=>w.path.startsWith('retail_prices/'))){const shard=guardShard(entry.path.split('/')[1]);if(!priceGuards.has(shard))priceGuards.set(shard,(await native.get(doc(db,'spark_sale_guards',shard))).data()||{products:{}});}
       const sale=action==='checkout'?writes.find(w=>w.path.startsWith('sales/')&&w.value?.id)?.value:null;
       if(sale){
-        for(const line of sale.lines||[])for(const allocation of line.batchAllocations||[]){
+        for(const line of sale.lines||[]){
+          for(const allocation of line.batchAllocations||[]){
           const guard=checkoutGuards.get(line.productId),approval=guard?.layers?.[allocation.layerId];
           if(!guard||!approval||approval.status!=='READY'||approval.batchId!==allocation.batchId||approval.priceVersion!==guard.priceVersion||approval.epoch!==guard.epoch||Date.now()>approval.expiresAt||line.totalPaise*1000<approval.minimumSalePricePaise*line.quantityMilli){
             throw Object.assign(new Error(`Pricing approval for ${line.productName||line.productId} is out of sync with its receipt batch. Ask a pricing manager to apply the active price to stock, then retry checkout.`),{code:'failed-precondition'});
           }
+        }
         }
       }
       const receipt=writes.find(w=>w.path.startsWith('goods_receipts/'));
@@ -170,7 +179,8 @@ export function createSparkGateway(db,getUid){
         if(name==='batch_stock'){
           const labels={},groups={};for(const [key,g]of Object.entries(value.groups||{})){labels[key]={id:g.id,expiryDate:g.expiryDate||'',mrpPaise:g.mrpPaise||0,...(g.batchNumber?{batchNumber:g.batchNumber}: {})};groups[key]={id:g.id,quantity:g.quantity};}
           if(action==='receive')native.set(doc(db,'batch_labels',id),{productId:id,groups:labels},{merge:true});
-          native.set(doc(db,path),{productId:id,groups,quantity:Object.values(groups).reduce((sum,g)=>sum+g.quantity,0),lastOperation:operation,updatedAt:value.updatedAt});continue;
+          const projection={productId:id,groups,quantity:Object.values(groups).reduce((sum,g)=>sum+g.quantity,0),lastOperation:operation,updatedAt:value.updatedAt};
+          native.set(doc(db,path),projection);continue;
         }
         if(name==='product_costs'&&action==='receive')continue;
         if(name==='register_sessions'&&operation)value={...value,lastOperation:operation};
@@ -192,10 +202,29 @@ export function createSparkGateway(db,getUid){
         if(name==='sale_costs'){
           const allocations={};for(const [productId,items]of Object.entries(value.allocations||{}))allocations[productId]=items.map(a=>({...publicRecord(a),poId:saved.get(`inventory_costs/${productId}`)?.layers?.[a.layerId]?.poId||'',costSource:saved.get(`inventory_costs/${productId}`)?.layers?.[a.layerId]?.costSource||'PO'}));value={allocations};
         }
+        // Keep sale, all stock balances, and register cash in the same atomic
+        // transaction. The audit/COGS projections are recorded after commit;
+        // the receipt itself already contains its batch allocation data.
+        if(action==='checkout'&&['stock_movements','sale_costs'].includes(name)){
+          deferredCheckoutRecords.push({path,value,mode,options});
+          continue;
+        }
         if(mode==='delete')native.delete(doc(db,path));else if(mode==='update')native.update(doc(db,path),value);else native.set(doc(db,path),value,options||{});
       }
       return result;
-    });
+      }).then(async result=>{
+        const projectionErrors=[];
+        for(const entry of deferredCheckoutRecords){
+          try{
+            if(entry.mode==='update')await updateDoc(doc(db,entry.path),entry.value);
+            else await setDoc(doc(db,entry.path),entry.value,entry.options||{});
+          }
+          catch(error){projectionErrors.push(error);}
+        }
+        if(projectionErrors.length&&result&&typeof result==='object')return {...result,message:`${result.message||'Sale completed.'} Some audit details could not be saved; refresh and retry sync.`};
+        return result;
+      });
+    };
 
     if(kind==='sales'){
       if(data.lines?.length>SPARK_MAX_SALE_LINES)throw new Error(`Spark checkout supports up to ${SPARK_MAX_SALE_LINES} different products per bill. Split this bill before payment.`);
@@ -206,11 +235,10 @@ export function createSparkGateway(db,getUid){
     if(action==='setPolicy'){
       if(!can('margin_manage'))deny('Manage margin policy permission is required.');
       const minimum=data.minimum===''||data.minimum==null?null:Number(data.minimum);if(minimum!==null&&(!Number.isFinite(minimum)||minimum<0||minimum>=100))throw new Error('Minimum margin must be from 0 to less than 100%.');
-      if(data.scope==='store'&&minimum===null)throw new Error('Store minimum margin is required. Enter a value before saving.');
+      if(data.scope==='store'&&(minimum===null||minimum<=0))throw new Error('Store minimum margin must be greater than 0%.');
       const version=new Date().toISOString();await runTransaction(db,async tx=>{
         if(data.scope!=='store'){const target=data.scope.startsWith('product_')?'products':'categories',id=data.scope.slice(data.scope.indexOf('_')+1);const snap=await tx.get(doc(db,target,id));if(snap.data()?.status!=='ACTIVE')throw new Error('Set a policy only on an approved active catalog record.');}
         tx.set(doc(db,'margin_policies',data.scope),{minimum,updatedBy:uid,updatedAt:version});tx.set(doc(db,'margin_policy_versions',data.scope),{version,configured:minimum!==null});
-        tx.set(doc(db,'margin_policy_versions','__epoch'),{version,configured:false});
       });
       return {success:true,message:'Margin policy saved. Catalog approval and stock quantities were not changed.'};
     }

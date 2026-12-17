@@ -16,7 +16,8 @@ export default function AddCategoryModal({
   presetParentId = null,
   forceSubCategory = false,
   categoryToEdit = null,
-  onSuccess = null
+  onSuccess = null,
+  initialName = ''
 }) {
   const { categories, addCategory, editCategory } = useData();
   const { currentUser, can } = useAuth();
@@ -58,7 +59,7 @@ export default function AddCategoryModal({
         setName(categoryToEdit.name || '');
         setParentId(categoryToEdit.parentId || '');
       } else {
-        setName('');
+        setName(initialName || '');
         setParentId(presetParentId || (forceSubCategory && departments.length > 0 ? departments[0].id : ''));
       }
       setError('');
@@ -66,7 +67,7 @@ export default function AddCategoryModal({
       setReturnToName(false);
     }
     wasOpenRef.current = isOpen;
-  }, [isOpen, presetParentId, forceSubCategory, categoryToEdit]);
+  }, [isOpen, presetParentId, forceSubCategory, categoryToEdit, initialName]);
 
   if (!isOpen) return null;
 
@@ -195,6 +196,7 @@ export default function AddCategoryModal({
               </label>
               <CustomSelect
                 ref={deptSelectRef}
+                menuPlacement="floating"
                 disabled={isParentLocked}
                 autoFocus={!isEditing && !isParentLocked}
                 value={parentId}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import Icon from './Icon';
 
 const pad = n => String(n).padStart(2, '0');
@@ -32,13 +32,15 @@ function Calendar({ value, month: visibleMonth, onSelect, min, max, rangeStart, 
   </div>;
 }
 
-export function DatePicker({ value = '', onChange, min, max, placeholder = 'Select date', ariaLabel = 'Date', disabled = false, className = '' }) {
+export const DatePicker = forwardRef(function DatePicker({ value = '', onChange, onKeyDown, min, max, placeholder = 'Select date', ariaLabel = 'Date', disabled = false, className = '' }, forwardedRef) {
   const [open, setOpen] = useState(false), [month, setMonth] = useState(() => parse(value) || new Date()), [position, setPosition] = useState(null), ref = useRef(null);
+  const triggerRef = useRef(null);
+  useImperativeHandle(forwardedRef, () => ({ focus: () => triggerRef.current?.focus() }), []);
   useEffect(() => { const close = event => { if (!ref.current?.contains(event.target)) setOpen(false); }; document.addEventListener('mousedown', close); return () => document.removeEventListener('mousedown', close); }, []);
   const text = value ? label(value) : placeholder;
   const toggle = () => { if (disabled) return; const next = !open; if (next) { const rect = ref.current?.querySelector('button')?.getBoundingClientRect(); const popupHeight = 270; const top = rect && rect.bottom + 6 + popupHeight > window.innerHeight ? rect.top - popupHeight - 6 : rect?.bottom + 6; setPosition(rect ? { top, left: Math.max(8, Math.min(rect.left, window.innerWidth - 240)) } : null); setMonth(parse(value) || new Date()); } setOpen(next); };
-  return <div className={`date-picker ${className}`.trim()} ref={ref}><button type="button" disabled={disabled} className={`date-picker-trigger ${value ? '' : 'is-placeholder'}`} aria-label={ariaLabel} aria-expanded={open} onClick={toggle}><span>{text}</span><Icon name="calendar" /></button>{open && <Calendar value={value} month={month} min={min} max={max} style={position} onMonthChange={setMonth} onSelect={next => { onChange?.({ target: { value: next } }); if (next) setOpen(false); }} />}</div>;
-}
+  return <div className={`date-picker ${className}`.trim()} ref={ref}><button ref={triggerRef} type="button" disabled={disabled} className={`date-picker-trigger ${value ? '' : 'is-placeholder'}`} aria-label={ariaLabel} aria-expanded={open} onKeyDown={onKeyDown} onClick={toggle}><span>{text}</span><Icon name="calendar" /></button>{open && <Calendar value={value} month={month} min={min} max={max} style={position} onMonthChange={setMonth} onSelect={next => { onChange?.({ target: { value: next } }); if (next) setOpen(false); }} />}</div>;
+});
 
 export function DateRangePicker({ from = '', to = '', onFromChange, onToChange, onClear, max }) {
   const [open, setOpen] = useState(false), [phase, setPhase] = useState(from ? 'end' : 'start'), [month, setMonth] = useState(() => parse(from) || new Date()), [position, setPosition] = useState(null), ref = useRef(null);

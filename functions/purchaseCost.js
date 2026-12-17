@@ -17,5 +17,9 @@ export function receiptLayerUnitCostPaise(key,layer,order,openingCosts={}) {
     return Number.isSafeInteger(value)&&value>0?value:null;
   }
   const cost=order?.items?.find(item=>item.productId===layer.productId)?.unitCost;
-  return purchaseCostIssue(cost)?null:Math.round(Number(cost)*100);
+  if(!purchaseCostIssue(cost))return Math.round(Number(cost)*100);
+  // Spark's private PO projection keeps unit costs in integer paise so the
+  // redacted receiving projection never needs to expose the currency field.
+  const costPaise=order?.unitCosts?.[layer.productId];
+  return Number.isSafeInteger(costPaise)&&costPaise>0?costPaise:null;
 }

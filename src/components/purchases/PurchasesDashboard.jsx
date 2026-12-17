@@ -88,7 +88,7 @@ export default function PurchasesDashboard({ viewMode = 'ORDERS' }) {
     if(!persistent) feedbackTimer.current=setTimeout(() => setFeedback(null), 4500);
   }
   function recordedGRN(result){
-    showToast('success',result.message,true);
+    showToast('success',result.message);
     requestAnimationFrame(()=>{feedbackNode.current?.focus({preventScroll:true});feedbackNode.current?.scrollIntoView({block:'nearest'});});
   }
 

@@ -4,7 +4,6 @@ import { useSales } from '../../hooks/useSales';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import ModalPortal from '../ui/ModalPortal';
 import Button from '../ui/Button';
-import Table, { TableScroll } from '../ui/Table';
 import { money, when } from './salesFormatting';
 
 function paymentEntries(payment = {}) {
@@ -41,10 +40,15 @@ export default function SaleDetails({ sale, onClose }) {
       .receipt-store{font-size:18px;font-weight:700;margin:0 0 4px}
       .receipt-muted{color:#475569;font-size:11px;margin:2px 0}
       .receipt-meta{display:flex;justify-content:space-between;gap:16px;padding:10px 12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;margin-bottom:14px;font-size:11px}
-      table{width:100%;border-collapse:collapse;margin-bottom:14px}
-      th{background:#f8fafc;color:#475569;font-size:10px;text-transform:uppercase;letter-spacing:.04em;text-align:left;padding:8px 10px;border-bottom:1px solid #cbd5e1}
-      td{padding:8px 10px;border-bottom:1px solid #e2e8f0;vertical-align:top}
+      .receipt-items{margin-bottom:14px;border-top:1px solid #e2e8f0}
+      .receipt-item{display:flex;justify-content:space-between;gap:14px;padding:12px 2px;border-bottom:1px solid #e2e8f0}
+      .receipt-item-main{min-width:0;flex:1}
+      .receipt-item-name{font-weight:650}
       .sku{display:block;color:#64748b;font-size:10px}
+      .receipt-item-detail{font-size:11px;color:#475569;margin-top:4px}
+      .receipt-item-tax{font-size:10px;color:#64748b;margin-top:3px}
+      .receipt-item-total{font-weight:700;white-space:nowrap}
+      .receipt-mrp{text-decoration:line-through;color:#94a3b8;margin-left:8px;font-size:10px}
       .receipt-summary{margin-left:auto;width:260px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:12px;font-size:12px}
       .receipt-row{display:flex;justify-content:space-between;padding:3px 0}
       .receipt-total{font-size:15px;font-weight:700;border-top:1px solid #cbd5e1;margin-top:6px;padding-top:8px}
@@ -83,15 +87,24 @@ export default function SaleDetails({ sale, onClose }) {
         <div><span className="text-slate-500">Cashier:</span> <span className="font-medium text-slate-800">{sale.cashierName}</span></div>
       </div>
 
-      <TableScroll><Table>
-        <thead><tr><th>Product</th><th style={{ textAlign: 'right' }}>Qty</th><th style={{ textAlign: 'right' }}>Rate</th><th style={{ textAlign: 'right' }}>Total</th></tr></thead>
-        <tbody>{sale.lines.map(line => <tr key={line.productId}>
-          <td><span className="font-medium text-slate-900">{line.productName}</span>{line.sku && <span className="sku block text-[11px] text-slate-500">{line.sku}</span>}</td>
-          <td style={{ textAlign: 'right' }} className="whitespace-nowrap">{line.quantityMilli / 1000} {line.unit}</td>
-          <td style={{ textAlign: 'right' }} className="whitespace-nowrap">{money(line.unitPricePaise)}</td>
-          <td style={{ textAlign: 'right' }} className="font-semibold whitespace-nowrap">{money(line.totalPaise)}</td>
-        </tr>)}</tbody>
-      </Table></TableScroll>
+      <div className="receipt-items divide-y divide-slate-200 border-y border-slate-200">
+        {sale.lines.map(line => {
+          const mrpPaise = Number(line.mrpPaise) || 0;
+          const taxPaise = Number(line.taxPaise) || 0;
+          return <article className="receipt-item flex justify-between gap-4 py-3" key={line.productId}>
+            <div className="receipt-item-main min-w-0 flex-1">
+              <p className="receipt-item-name font-semibold text-slate-900">{line.productName}</p>
+              {line.sku && <span className="sku block text-[11px] text-slate-500">{line.sku}</span>}
+              <p className="receipt-item-detail text-xs text-slate-600">{line.quantityMilli / 1000} {line.unit} × {money(line.unitPricePaise)} per {line.unit}</p>
+              <p className="receipt-item-tax text-[11px] text-slate-500">GST {Number(line.gstPercent) || 0}% included · {money(taxPaise)}</p>
+            </div>
+            <div className="receipt-item-price shrink-0 text-right">
+              <strong className="receipt-item-total block font-semibold text-slate-900">{money(line.totalPaise)}</strong>
+              {mrpPaise > Number(line.unitPricePaise) && <span className="receipt-mrp text-[10px] text-slate-400 line-through">MRP {money(mrpPaise)}</span>}
+            </div>
+          </article>;
+        })}
+      </div>
 
       <div className="receipt-summary ml-auto w-full max-w-xs rounded-lg border border-slate-200 bg-slate-50 p-3.5 space-y-1.5 text-xs">
         <div className="receipt-row flex justify-between text-slate-600"><span>Tax included</span><span>{money(sale.taxPaise)}</span></div>

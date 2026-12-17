@@ -123,12 +123,16 @@ const CustomSelect = forwardRef(function CustomSelect(
   useLayoutEffect(() => {
     if (!isOpen || menuPlacement !== 'floating') return;
     function positionMenu() {
-      const rect = buttonRef.current?.getBoundingClientRect();
+      // Searchable selects put the input and caret inside a flex trigger. The
+      // input itself is narrower than its parent by the caret/padding width,
+      // so measure the whole trigger to keep the floating menu aligned.
+      const trigger = buttonRef.current?.closest('.dropdown-trigger') || buttonRef.current;
+      const rect = trigger?.getBoundingClientRect();
       if (!rect) return;
       const below = window.innerHeight - rect.bottom - 12, above = rect.top - 12;
       const useAbove = below < Math.min(208, totalItems * 32 + 8) && above > below;
       const width = Math.min(rect.width, window.innerWidth - 24);
-      const nextStyle = { position: 'fixed', zIndex: 100, width, left: Math.max(12, Math.min(rect.left, window.innerWidth - width - 12)),
+      const nextStyle = { position: 'fixed', zIndex: 100, boxSizing: 'border-box', width, minWidth: width, maxWidth: width, left: Math.max(12, Math.min(rect.left, window.innerWidth - width - 12)),
         top: useAbove ? undefined : rect.bottom + 4, bottom: useAbove ? window.innerHeight - rect.top + 4 : undefined,
         maxHeight: Math.max(32, Math.min(208, useAbove ? above : below)) };
       setMenuStyle(previous => previous && Object.keys(nextStyle).every(key => previous[key] === nextStyle[key]) ? previous : nextStyle);
@@ -157,8 +161,10 @@ const CustomSelect = forwardRef(function CustomSelect(
 
   function selectByIndex(idx) {
     if (hasCreateOption && idx === visibleOptions.length) {
+      const createValue = query.trim();
       setIsOpen(false);
-      onCreateCustom?.();
+      setQuery('');
+      onCreateCustom?.(createValue);
       return;
     }
     const chosen = visibleOptions[idx];

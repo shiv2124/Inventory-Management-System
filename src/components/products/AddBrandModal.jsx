@@ -16,7 +16,7 @@ const ORIGIN_OPTIONS = [
   { value: 'In-House Private Label', label: 'In-House / Store Brand (e.g. PulseStore Fresh)' },
 ];
 
-export default function AddBrandModal({ isOpen, onClose, brandToEdit = null, onSuccess = null }) {
+export default function AddBrandModal({ isOpen, onClose, brandToEdit = null, onSuccess = null, initialName = '' }) {
   const { addBrand, editBrand } = useData();
   const { currentUser, can } = useAuth();
   const modalRef = useRef(null);
@@ -41,14 +41,14 @@ export default function AddBrandModal({ isOpen, onClose, brandToEdit = null, onS
         setName(brandToEdit.name || '');
         setOrigin(brandToEdit.origin || 'India');
       } else {
-        setName('');
+        setName(initialName || '');
         setOrigin('India');
       }
       setError('');
       setSuccess('');
     }
     wasOpenRef.current = isOpen;
-  }, [isOpen, brandToEdit]);
+  }, [isOpen, brandToEdit, initialName]);
 
   if (!isOpen) return null;
 
@@ -159,6 +159,7 @@ export default function AddBrandModal({ isOpen, onClose, brandToEdit = null, onS
             </label>
             <CustomSelect
               ref={originRef}
+              menuPlacement="floating"
               value={origin}
               onChange={val => setOrigin(val)}
               onSelectAndNext={() => submitRef.current?.focus()}

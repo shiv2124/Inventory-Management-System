@@ -135,10 +135,11 @@ test('actual Firestore gateway runs PR → PO → GRN → pricing → checkout w
   await handleInventoryAction(scoped,'checker',{action:'reviewPR',prId:'pilot',decision:'APPROVE'});
   const buyerGateway=createSparkGateway(client('browser-buyer'),()=> 'browser-buyer');
   const po=await buyerGateway({action:'createPO',operationId:'pilot-po',order:{prId:'pilot',supplierId:'supplier',items:[{productId:'public',productName:'Test public',orderQty:25,unitCost:40}]}});
-  await handleInventoryAction(tenantDatabase(adminDb,storeId),'checker',{action:'reviewPO',poId:po.item.id,decision:'APPROVE'});
+  await checkerGateway({action:'reviewPO',poId:po.item.id,decision:'APPROVE'});
   await handleInventoryAction(tenantDatabase(adminDb,storeId),'margin',{action:'setPolicy',scope:'product_public',minimum:15});
   const receiving={action:'receive',operationId:'pilot-grn',poId:po.item.id,invoiceNumber:'INV-PILOT',invoiceDate:'2026-12-09',receivedItems:[{productId:'public',receivedQty:20,damagedQty:5,expiryGroups:[{quantity:10,mrp:50,expiryDate:'2030-06-01'},{quantity:10,mrp:55,expiryDate:'2030-08-01'}]}]};
-  await handleInventoryAction(tenantDatabase(adminDb,storeId),'receiver',receiving);await handleInventoryAction(tenantDatabase(adminDb,storeId),'receiver',receiving);
+  const receiverGateway=createSparkGateway(financeReceiver,()=> 'financeReceiver');
+  await receiverGateway(receiving);await receiverGateway(receiving);
   const projected=await handleInventoryAction(tenantDatabase(adminDb,storeId),'receiver',{action:'receivingData'});assert.ok(!JSON.stringify(projected).includes('unitCost'));assert.ok(!JSON.stringify(projected).includes('purchasePrice'));
   const batches=await handleInventoryAction(tenantDatabase(adminDb,storeId),'owner',{action:'stock',productId:'public'});assert.equal(batches.summary.physical,20);assert.equal(batches.summary.pending,20);assert.equal(batches.groups.length,2);
   await checkerGateway({action:'setPrice',productId:'public',price:48,expectedVersion:1});
@@ -157,6 +158,52 @@ test('stock adjustment transaction still updates quantity and ledger',async()=>{
   await runTransaction(creator,async tx=>{const ref=doc(creator,'products','stocked'),snap=await tx.get(ref);tx.update(ref,{stockQuantity:snap.data().stockQuantity+1,lastStockOperation:{id:'adjustment',type:'ADJUSTMENT',deltaQuantity:1}});tx.set(doc(creator,'stock_movements','adjustment'),{id:'adjustment',productId:'stocked',productName:'Stocked',deltaQuantity:1,balanceAfter:24,type:'ADJUST_ADD',reason:'Count correction',referenceId:'ADJ-1',userId:'creator',userName:'Creator',createdAt:'2026-12-09'});});
   assert.equal((await getDoc(doc(creator,'products','stocked'))).data().stockQuantity,24);
 });
+test('POS cashier completes an atomic sale under Spark rules',async()=>{
+  const uid='pos-only',saleId=`${uid}_pos-rule-smoke-1`,sessionId=`${uid}_pos-rule-session`;
+  const now=new Date().toISOString(),epoch='smoke-epoch',shard='3';
+  await seed(`margin_policy_versions/__epoch`,{version:epoch,configured:false});
+  const products=Array.from({length:3},(_,index)=>({productId:`pos-rule-smoke-${index}`,batchId:`smoke-batch-${index}`,layerId:`smoke-layer-${index}`}));
+  const guardProducts={};
+  for(const [index,{productId,batchId,layerId}] of products.entries()){
+    const product={...zeroProduct(productId),stockQuantity:22,legacyCatalogField:'kept'};
+    if(index===0){delete product.mrp;delete product.sellingPrice;}
+    await seed(`products/${productId}`,product);
+    await seed(`retail_prices/${productId}`,{pricePaise:4500,version:1});
+    await seed(`batch_stock/${productId}`,{productId,groups:{[batchId]:{id:batchId,quantity:22}},quantity:22,lastOperation:{type:'GRN',id:'old-grn'},updatedAt:now});
+    await seed(`receipt_stock/${productId}`,{productId,layers:{[layerId]:{batchId,quantity:22}},quantity:22,lastOperation:{type:'GRN',id:'old-grn'},updatedAt:now});
+    guardProducts[productId]={pricePaise:4500,priceVersion:'v1',epoch,layers:{[layerId]:{status:'READY',batchId,priceVersion:'v1',epoch,expiresAt:Date.now()+3600000,minimumSalePricePaise:4000}}};
+  }
+  await seed(`spark_sale_guards/${shard}`,{products:guardProducts});
+  await seed(`register_sessions/${sessionId}`,{id:sessionId,cashierUid:uid,status:'OPEN',openingPaise:50000,cashSalesPaise:0,cashRefundsPaise:0,cashInPaise:0,cashOutPaise:0});
+  const lines=products.map(({productId,batchId,layerId})=>({productId,quantityMilli:1000,basePricePaise:4500,unitPricePaise:4500,discountPaise:0,grossPaise:4500,totalPaise:4500,batchAllocations:[{layerId,batchId,quantity:1}]}));
+  const batch=writeBatch(posOnly);
+  for(let index=0;index<products.length;index++){
+    const {productId,batchId,layerId}=products[index];
+    batch.update(doc(posOnly,'products',productId),{stockQuantity:21,lastStockOperation:{type:'SALE',id:saleId}});
+    batch.update(doc(posOnly,'batch_stock',productId),{quantity:21,groups:{[batchId]:{id:batchId,quantity:21}},lastOperation:{type:'SALE',id:saleId},updatedAt:now});
+    batch.update(doc(posOnly,'receipt_stock',productId),{quantity:21,layers:{[layerId]:{batchId,quantity:21}},lastOperation:{type:'SALE',id:saleId},updatedAt:now});
+  }
+  batch.set(doc(posOnly,'sales',saleId),{id:saleId,number:'SALE-2026-000003',cashierUid:uid,sessionId,productIds:products.map(item=>item.productId),lineByProduct:Object.fromEntries(lines.map(line=>[line.productId,line])),lines,totalPaise:13500,payment:{cashPaise:13500,electronicPaise:0},status:'COMPLETED',createdAt:now});
+  for(const line of lines)batch.set(doc(posOnly,'sale_items',`${saleId}_${line.productId}`),{saleId,productId:line.productId,line});
+  batch.update(doc(posOnly,'register_sessions',sessionId),{cashSalesPaise:13500,lastOperation:{type:'SALE',id:saleId}});
+  await batch.commit();
+  await setDoc(doc(posOnly,'sale_costs',saleId),{allocations:Object.fromEntries(products.map(({productId,batchId,layerId})=>[productId,[{layerId,batchId,quantity:1}]]))});
+  for(let index=0;index<products.length;index++){
+    const {productId}=products[index];
+    await setDoc(doc(posOnly,'stock_movements',`${saleId}_${index}`),{id:`${saleId}_${index}`,productId,productName:'Smoke product',deltaQuantity:-1,balanceAfter:21,type:'SALE',reason:`Sale ${saleId}`,referenceId:saleId,userId:uid,userName:'Cashier',createdAt:now});
+    assert.equal((await getDoc(doc(posOnly,'products',productId))).data().stockQuantity,21);
+  }
+  assert.equal((await getDoc(doc(posOnly,'sales',saleId))).data().totalPaise,13500);
+  await updateDoc(doc(owner,'products',products[0].productId),{name:'Legacy product updated',updatedAt:now});
+  const edited=await getDoc(doc(owner,'products',products[0].productId));
+  assert.equal(edited.data().name,'Legacy product updated');
+  assert.equal(edited.data().legacyCatalogField,'kept');
+  // A sale marker is retained on the product document. It must not prevent
+  // the store owner from archiving that product later.
+  await updateDoc(doc(owner,'products',products[0].productId),{status:'ARCHIVED',updatedAt:now});
+  assert.equal((await getDoc(doc(owner,'products',products[0].productId))).data().status,'ARCHIVED');
+});
+
 test('sales and held bills cannot expose retail prices without explicit visibility permission',async()=>{
   await seed('users/no-price',{name:'No price',roleId:'role_no-price',isActive:true});await seed('roles/role_no-price',{name:'No price',permissions:['products_view']});await seed('held_carts/no-price',{cashierUid:'no-price',lines:[{unitPricePaise:4500}]});
   const db=client('no-price');await denied(getDocs(collection(db,'sales')));await denied(getDoc(doc(db,'held_carts','no-price')));

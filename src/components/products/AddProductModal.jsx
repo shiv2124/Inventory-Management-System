@@ -82,6 +82,7 @@ export default function AddProductModal({ isOpen, onClose, productToEdit = null 
   const [isAddDeptOpen, setIsAddDeptOpen] = useState(false);
   const [isAddSubCatOpen, setIsAddSubCatOpen] = useState(false);
   const [isAddBrandOpen, setIsAddBrandOpen] = useState(false);
+  const [catalogInitialName, setCatalogInitialName] = useState('');
   const [returnFocusTarget, setReturnFocusTarget] = useState(null);
 
   const returnFocusRefMap = {
@@ -384,7 +385,7 @@ export default function AddProductModal({ isOpen, onClose, productToEdit = null 
                   </div>
                   <CustomSelect
                     ref={deptRef}
-                    searchable ariaLabel="Category"
+                    searchable menuPlacement="floating" ariaLabel="Category"
                     disabled={!canEditDetails}
                     value={formData.departmentId}
                     onChange={val => {
@@ -398,7 +399,7 @@ export default function AddProductModal({ isOpen, onClose, productToEdit = null 
                     }))}
                     placeholder="Select Category..."
                     createLabel={canEditDetails && canCreateCategory ? 'Create Custom Category' : ''}
-                    onCreateCustom={() => setIsAddDeptOpen(true)}
+                    onCreateCustom={name => { setCatalogInitialName(name || ''); setIsAddDeptOpen(true); }}
                   />
                 </div>
 
@@ -418,7 +419,7 @@ export default function AddProductModal({ isOpen, onClose, productToEdit = null 
                   </div>
                   <CustomSelect
                     ref={subCatRef}
-                    searchable ariaLabel="Sub-Category"
+                    searchable menuPlacement="floating" ariaLabel="Sub-Category"
                     value={formData.subCategoryId}
                     onChange={val => updateField('subCategoryId', val)}
                     onSelectAndNext={() => brandRef.current?.focus()}
@@ -430,7 +431,7 @@ export default function AddProductModal({ isOpen, onClose, productToEdit = null 
                       label: `${s.name}${s.status === 'PENDING_APPROVAL' ? ' (Pending Approval)' : ''}`
                     }))}
                     createLabel={canEditDetails && canCreateSubCategory ? 'Create Custom Sub-Category' : ''}
-                    onCreateCustom={() => setIsAddSubCatOpen(true)}
+                    onCreateCustom={name => { setCatalogInitialName(name || ''); setIsAddSubCatOpen(true); }}
                   />
                 </div>
 
@@ -450,7 +451,7 @@ export default function AddProductModal({ isOpen, onClose, productToEdit = null 
                   </div>
                   <CustomSelect
                     ref={brandRef}
-                    searchable ariaLabel="Brand"
+                    searchable menuPlacement="floating" ariaLabel="Brand"
                     disabled={!canEditDetails}
                     value={formData.brand}
                     onChange={val => updateField('brand', val)}
@@ -466,7 +467,7 @@ export default function AddProductModal({ isOpen, onClose, productToEdit = null 
                       }))
                     ]}
                     createLabel={canEditDetails && canCreateBrand ? 'Create Custom Brand' : ''}
-                    onCreateCustom={() => setIsAddBrandOpen(true)}
+                    onCreateCustom={name => { setCatalogInitialName(name || ''); setIsAddBrandOpen(true); }}
                   />
                 </div>
               </div>
@@ -520,6 +521,7 @@ export default function AddProductModal({ isOpen, onClose, productToEdit = null 
                   <label className="block font-semibold text-slate-700 mb-1">Unit of Measure</label>
                   <CustomSelect
                     ref={unitRef}
+                    menuPlacement="floating"
                     disabled={!canEditDetails}
                     value={formData.unit}
                     onChange={val => updateField('unit', val)}
@@ -539,7 +541,7 @@ export default function AddProductModal({ isOpen, onClose, productToEdit = null 
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div><label className="block font-semibold text-slate-700 mb-1">GST Tax Slab</label>
-                  <CustomSelect ref={gstRef} disabled={!canEditDetails} value={Number(formData.gstPercent)} onChange={val => updateField('gstPercent', Number(val))} onSelectAndNext={() => reorderLevelRef.current?.focus()} options={GST_OPTIONS} />
+                  <CustomSelect ref={gstRef} menuPlacement="floating" disabled={!canEditDetails} value={Number(formData.gstPercent)} onChange={val => updateField('gstPercent', Number(val))} onSelectAndNext={() => reorderLevelRef.current?.focus()} options={GST_OPTIONS} />
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
@@ -569,6 +571,7 @@ export default function AddProductModal({ isOpen, onClose, productToEdit = null 
                   <label className="block font-semibold text-slate-700 mb-1">Stock Rotation Method</label>
                   <CustomSelect
                     ref={stockRotationRef}
+                    menuPlacement="floating"
                     onFocus={event => {
                       const form = event.target.closest('form');
                       if (form) form.scrollTo({ top: form.scrollHeight, behavior: 'auto' });
@@ -650,6 +653,7 @@ export default function AddProductModal({ isOpen, onClose, productToEdit = null 
       {/* 4. NESTED SUB-MODALS (Preserves all formData input when saving!) */}
       <AddCategoryModal
         isOpen={isAddDeptOpen}
+        initialName={catalogInitialName}
         onClose={() => {
           setReturnFocusTarget(prev => prev || 'dept');
           setIsAddDeptOpen(false);
@@ -668,6 +672,7 @@ export default function AddProductModal({ isOpen, onClose, productToEdit = null 
 
       <AddCategoryModal
         isOpen={isAddSubCatOpen}
+        initialName={catalogInitialName}
         onClose={() => {
           setReturnFocusTarget(prev => prev || 'subCat');
           setIsAddSubCatOpen(false);
@@ -686,6 +691,7 @@ export default function AddProductModal({ isOpen, onClose, productToEdit = null 
 
       <AddBrandModal
         isOpen={isAddBrandOpen}
+        initialName={catalogInitialName}
         onClose={() => {
           setReturnFocusTarget(prev => prev || 'brand');
           setIsAddBrandOpen(false);

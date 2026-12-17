@@ -255,6 +255,8 @@ export default function AddUserModal({ isOpen, onClose , onOpenAddRole}) {
             </div>
             <CustomSelect
               ref={roleRef}
+              searchable
+              menuPlacement="floating"
               value={roleId}
               onChange={val => { setRoleId(val); setError(''); }}
               onSelectAndNext={() => passwordRef.current?.focus()}

@@ -42,7 +42,7 @@ test('selling-price confirmation rejects invalid amounts before a save can be re
 });
 test('lowering price shows old and new receipt quantities that lose the margin check',()=>{
  const f=fixture(),preview=previewPrice(f.make(),f.product,'42',f.inputs.date);
- assert.equal(preview.canSave,true);assert.equal(preview.totals.pending,16);assert.ok(preview.rows.every(r=>r.previewIssue==='LOW_MARGIN'));
+ assert.equal(preview.canSave,false);assert.equal(preview.marginConflict,16);assert.equal(preview.totals.pending,16);assert.ok(preview.rows.every(r=>r.previewIssue==='LOW_MARGIN'));
 });
 test('valid but unverified receipts do not masquerade as an actual pricing error',()=>{
  const f=fixture();f.labels.tea.groups.incoming.mrpPaise=6500;

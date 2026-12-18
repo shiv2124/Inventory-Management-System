@@ -10,10 +10,10 @@ const view={summary:{physical:100,sellable:60,pending:25,blocked:10,unallocated:
   {quantity:10,availability:'blocked',issues:['BLOCKED']},
   {quantity:0,availability:'pending',issues:['PRICE_MISSING']},
 ]};
-test('five distinct attention reasons retain quantities without double counting physical stock',()=>{
+test('attention summaries group financial checks without double counting physical stock',()=>{
  const issues=stockAttention(product,view);
- assert.deepEqual(issues.map(i=>[i.key,i.quantity]),[['MRP_CONFLICT',15],['LOW_MARGIN',15],['COST_MISSING',10],['BLOCKED',10],['UNALLOCATED',5]]);
- assert.equal(issues.length,5);
+ assert.deepEqual(issues.map(i=>[i.key,i.quantity]),[['AWAITING_VERIFICATION',25],['LOW_MARGIN',15],['BLOCKED',10],['UNALLOCATED',5]]);
+ assert.equal(issues.length,4);
  assert.deepEqual(availabilitySummary(product,view),view.summary);
  assert.equal(Object.values(view.summary).slice(1).reduce((a,b)=>a+b),100);
 });
@@ -33,5 +33,5 @@ test('notification destinations respect existing stock and financial permissions
  assert.equal(attentionDestination(product.id,{availability:'blocked'},can('stock_view')).label,'View blocked stock');
  assert.equal(attentionDestination(product.id,{availability:'unallocated'},can('stock_view')).label,'View incomplete stock');
  assert.deepEqual(attentionProducts([{product,view}],can()),[]);
- assert.equal(attentionProducts([{product,view}],can('stock_view'))[0].issues.length,5);
+ assert.equal(attentionProducts([{product,view}],can('stock_view'))[0].issues.length,4);
 });

@@ -79,5 +79,5 @@ test('opening batch cards has no gateway read and policy saving has no per-produ
   const gateway=await readFile('src/services/sparkGateway.js','utf8');
   const branch=gateway.slice(gateway.indexOf("if(action==='setPolicy')"),gateway.indexOf('const result=await handleInventoryAction'));
   assert.doesNotMatch(branch,/listRaw|pricing_rule_bindings|for\s*\(/);
-  assert.equal((branch.match(/tx\.set\(/g)||[]).length,3);
+  assert.equal((branch.match(/tx\.set\(/g)||[]).length,2);
 });

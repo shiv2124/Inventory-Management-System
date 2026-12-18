@@ -18,8 +18,7 @@ export function grnEntryIssue({ invoiceNumber, invoiceDate, receivedItems = [] }
       for (const group of item.expiryGroups) {
         if (!Number.isSafeInteger(Number(group.quantity)) || Number(group.quantity) <= 0) return issue('Each expiry group must contain a positive whole quantity.');
         if ('mrp' in group && (!Number.isFinite(Number(group.mrp)) || Number(group.mrp) <= 0)) return issue('Enter the printed MRP for every accepted group.');
-        if (!group.expiryDate) return issue('Enter the expiry date for every accepted stock group.');
-        if (!validDate(group.expiryDate)) return issue('Enter a valid expiry date.');
+        if (group.expiryDate && !validDate(group.expiryDate)) return issue('Enter a valid expiry date, or leave it blank for goods without expiry.');
         if (group.expiryDate && group.expiryDate < localDateInputMinimum()) return issue('Expiry date cannot be in the past.');
       }
       if (item.expiryGroups.reduce((sum, group) => sum + Number(group.quantity), 0) !== Number(item.receivedQty)) return issue('Expiry-group quantities must equal the accepted quantity.');

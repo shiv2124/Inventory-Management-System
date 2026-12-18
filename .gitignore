@@ -19,6 +19,7 @@ dist-ssr
 !.env.example
 *.zip
 # Demo inventory values and local design exports are not part of the public source repo.
+/docs/
 /docs/Existing_Stock_Demo_Values.csv
 /outputs/
 # Local previews, audit snapshots and downloaded verification tools.
